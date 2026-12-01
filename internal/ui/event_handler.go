@@ -293,6 +293,8 @@ func (h *EventHandler) handle(op keybindings.OperateType) (bool, model.Page, tea
 			h.netease.notifyThemeSwitch(app, "切换主题", themeName)
 			return true, main, app.RerenderCmd(true)
 		}
+	case keybindings.OpToggleNowPlaying:
+		return true, h.netease.ToggleNowPlayingPage(), app.RerenderCmd(true)
 	default:
 		return false, nil, nil
 	}
@@ -377,6 +379,9 @@ func playOrToggle(netease *Netease, selectedIndex int) {
 	player.playingMenuKey = menu.GetMenuKey()
 	if me, ok := menu.(Menu); ok {
 		player.playingMenu = me
+	}
+	if title := main.MenuTitle(); title != nil && title.Title != "" {
+		player.SetPlayingSource(title.Title)
 	}
 
 	// 如果当前不是心动模式菜单

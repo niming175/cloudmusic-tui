@@ -141,7 +141,7 @@ func TestBuildAnimationSequenceTmuxWrapsAllAPCs(t *testing.T) {
 	}
 }
 
-func TestIsEnabledRequiresTmuxPassthroughOptIn(t *testing.T) {
+func TestIsEnabledInTmuxWithoutOptIn(t *testing.T) {
 	prev := configs.AppConfig
 	t.Cleanup(func() { configs.AppConfig = prev })
 
@@ -153,19 +153,36 @@ func TestIsEnabledRequiresTmuxPassthroughOptIn(t *testing.T) {
 
 	r := &CoverRenderer{kittySupport: true}
 
+	if !r.IsEnabled() {
+		t.Fatal("expected cover enabled inside tmux automatically when show=true")
+	}
+
+	configs.AppConfig.Main.Lyric.Cover.Show = false
 	if r.IsEnabled() {
-		t.Fatal("expected cover disabled inside tmux without the tmuxPassthrough opt-in")
+		t.Fatal("expected cover disabled when show=false")
 	}
 
-	configs.AppConfig.Main.Lyric.Cover.TmuxPassthrough = true
-	if !r.IsEnabled() {
-		t.Fatal("expected cover enabled inside tmux after the tmuxPassthrough opt-in")
-	}
-
+	configs.AppConfig.Main.Lyric.Cover.Show = true
 	kitty.SetTmuxPassthroughForTest(false)
-	configs.AppConfig.Main.Lyric.Cover.TmuxPassthrough = false
 	if !r.IsEnabled() {
-		t.Fatal("expected cover enabled outside tmux even without tmuxPassthrough")
+		t.Fatal("expected cover enabled outside tmux")
+	}
+}
+
+func TestOverlayGridCoverPreservesLineCountAndWidth(t *testing.T) {
+	base := "\n  hello world\n\n"
+	cover := GridCover{
+		StartCol: 1,
+		Cols:     4,
+		Rows:     2,
+		RowsText: kitty.RenderKittyPlaceholders(42, 4, 2),
+	}
+	out := overlayGridCover(base, cover, 0, 3, 20)
+	if strings.Count(out, "\n") != strings.Count(base, "\n") {
+		t.Fatalf("newline count changed: got %d, want %d", strings.Count(out, "\n"), strings.Count(base, "\n"))
+	}
+	if !strings.Contains(out, string(kitty.PlaceholderRune)) {
+		t.Fatalf("expected Kitty placeholder rune in overlaid output")
 	}
 }
 

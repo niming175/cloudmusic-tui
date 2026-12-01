@@ -132,7 +132,35 @@ func (c *ImageCache) GetOrFetch(ctx context.Context, url string, cols, rows int)
 	if err != nil {
 		return "", err
 	}
+	if entry == nil || entry.img == nil {
+		return "", nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if entry.kittySeq == "" {
+		kittySeq, err := TransmitAndDisplay(entry.img, cols, rows)
+		if err != nil {
+			return "", fmt.Errorf("failed to generate kitty sequence: %w", err)
+		}
+		entry.kittySeq = kittySeq
+	}
 	return entry.kittySeq, nil
+}
+
+// PeekImage returns a cached processed image if present without performing network I/O.
+func (c *ImageCache) PeekImage(url string, cols, rows int) (image.Image, bool) {
+	if url == "" {
+		return nil, false
+	}
+	cacheKey := fmt.Sprintf("%s_%d_%d", url, cols, rows)
+	c.mu.RLock()
+	entry, ok := c.cache[cacheKey]
+	c.mu.RUnlock()
+	if !ok || entry == nil || entry.img == nil {
+		return nil, false
+	}
+	c.touch(cacheKey)
+	return entry.img, true
 }
 
 // GetImage retrieves an image from cache or fetches it from the URL.
@@ -188,19 +216,12 @@ func (c *ImageCache) getOrFetchEntry(ctx context.Context, url string, cols, rows
 	// Apply rounded corners using precomputed mask (much faster than pixel-by-pixel)
 	rounded := applyRoundedCornersFast(resized, mask)
 
-	// Generate kitty sequence
-	kittySeq, err := TransmitAndDisplay(rounded, cols, rows)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate kitty sequence: %w", err)
-	}
-
 	// Store in cache
 	c.mu.Lock()
 	entry := &cacheEntry{
-		img:      rounded,
-		cols:     cols,
-		rows:     rows,
-		kittySeq: kittySeq,
+		img:  rounded,
+		cols: cols,
+		rows: rows,
 	}
 	c.cache[cacheKey] = entry
 	c.order = append(c.order, cacheKey)

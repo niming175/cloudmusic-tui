@@ -11,11 +11,18 @@ import (
 var (
 	kittySupported    bool
 	kittyDetectedOnce sync.Once
-	// tmuxPassthrough indicates that Kitty graphics sequences must be wrapped
+	// tmuxPassthrough indicates that graphics sequences must be wrapped
 	// in tmux DCS passthrough (\x1bPtmux;...\x1b\\) because we are running
-	// inside tmux. Requires tmux >= 3.3 with `set -g allow-passthrough on`.
+	// inside tmux.
 	tmuxPassthrough bool
+	detectedPicker  Picker
 )
+
+// DetectedPicker returns the terminal capability picker detected at startup.
+func DetectedPicker() Picker {
+	_ = IsSupported()
+	return detectedPicker
+}
 
 // UseTmuxPassthrough returns whether Kitty graphics sequences should be
 // wrapped in tmux DCS passthrough.
@@ -31,11 +38,14 @@ func SetTmuxPassthroughForTest(on bool) {
 	tmuxPassthrough = on
 }
 
-// IsSupported returns whether the current terminal supports the Kitty graphics protocol.
-// The result is cached after the first call.
+// IsSupported returns whether cover rendering is supported (always true with
+// Halfblocks fallback when detected via Picker). The result is cached after
+// the first call.
 func IsSupported() bool {
 	kittyDetectedOnce.Do(func() {
-		kittySupported = detectKittySupport()
+		detectedPicker = DetectPicker()
+		tmuxPassthrough = detectedPicker.IsTmux
+		kittySupported = detectedPicker.Protocol != ProtocolNone
 	})
 	return kittySupported
 }
@@ -183,6 +193,7 @@ func parseTmuxShowEnvironment(output string) map[string]string {
 // disabled, matching the pre-passthrough behavior. Caller must be inside
 // tmux with a supported outer terminal.
 func enableTmuxPassthrough() bool {
+	ensureTmuxPaneAllowPassthrough()
 	if !tmuxAllowPassthroughEnabled() {
 		return false
 	}

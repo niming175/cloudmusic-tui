@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image/color"
 	"regexp"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/anhoder/foxful-cli/model"
 	"github.com/anhoder/foxful-cli/style"
 	"github.com/anhoder/foxful-cli/util"
+	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
@@ -35,6 +37,7 @@ type lyricCacheKey struct {
 	specLines            int
 	isCentered           bool
 	styleGen             uint64 // style.StyleGeneration(): invalidates on theme switch
+	coverKey             string // invalidates when grid cover image/position changes
 }
 
 // LyricRenderer is a dedicated UI component for rendering lyrics.
@@ -227,6 +230,7 @@ func (r *LyricRenderer) Update(msg tea.Msg, a *model.App) {
 func (r *LyricRenderer) View(a *model.App, main *model.Main) (view string, lines int) {
 	specLines := r.netease.SpectrumLines(main)
 	endRow := r.netease.EffectiveWindowHeight() - EndRowMargin
+	gridCover, hasCover := r.netease.PrepareGridCover(a, main)
 
 	if r.lyricLines == 0 {
 		fillingLines := endRow - main.MenuBottomRow() - specLines
@@ -243,7 +247,13 @@ func (r *LyricRenderer) View(a *model.App, main *model.Main) (view string, lines
 			// placeholder still needs fillingLines+1 visual rows so the progress
 			// bar reaches the final content row.
 			if fillingLines > 0 {
-				return strings.Repeat("\n", fillingLines), fillingLines + 1
+				blank := strings.Repeat("\n", fillingLines)
+				if hasCover {
+					usableRows := fillingLines + 1
+					localCoverRow := max(0, (usableRows-gridCover.Rows)/2)
+					blank = overlayGridCover(blank, gridCover, localCoverRow, usableRows, r.netease.WindowWidth())
+				}
+				return blank, fillingLines + 1
 			}
 			return "", 0
 		} else if fillingLines == 1 {
@@ -264,6 +274,11 @@ func (r *LyricRenderer) View(a *model.App, main *model.Main) (view string, lines
 		r.SetCurrentTime(currentTimeMs)
 	}
 
+	coverCacheKey := ""
+	if hasCover {
+		coverCacheKey = fmt.Sprintf("%s@%d", gridCover.Key, gridCover.StartCol)
+	}
+
 	// Build cache key and skip recomputation if nothing changed.
 	// Time is rounded to ~100ms granularity since lyrics don't need
 	// pixel-perfect timing — per-frame precision is wasteful.
@@ -282,6 +297,7 @@ func (r *LyricRenderer) View(a *model.App, main *model.Main) (view string, lines
 		specLines:            specLines,
 		isCentered:           main.CenterEverything(),
 		styleGen:             style.StyleGeneration(),
+		coverKey:             coverCacheKey,
 	}
 	if key == r.cachedKey {
 		return r.cachedView, r.cachedLines
@@ -322,6 +338,11 @@ func (r *LyricRenderer) View(a *model.App, main *model.Main) (view string, lines
 	// significantly from the actual output when lyrics are centered or when
 	// no lyrics are displayed.
 	viewResult := lyricBuilder.String()
+	if hasCover {
+		usableRows := max(0, topPadding) + r.lyricLines + max(0, bottomPad)
+		localCoverRow := max(0, topPadding) + r.lyricLines - gridCover.Rows/2 - 1
+		viewResult = overlayGridCover(viewResult, gridCover, localCoverRow, usableRows, r.netease.WindowWidth())
+	}
 	linesResult := strings.Count(viewResult, "\n")
 
 	// store in cache
@@ -597,6 +618,52 @@ func (r *LyricRenderer) buildLyricsTraditional(main *model.Main, lyricBuilder *s
 	}
 }
 
+// PrepareLinesForWidth computes styled lyric lines truncated/scrolled to maxLen
+// for standalone rendering (e.g. NowPlayingPage), without duplicating LRC/YRC logic.
+func (r *LyricRenderer) PrepareLinesForWidth(maxLen, targetLines int) []string {
+	if !r.isVisible || targetLines <= 0 || maxLen <= 0 {
+		return nil
+	}
+	if player := r.netease.Player(); player != nil {
+		r.SetCurrentTime(player.PassedTime().Milliseconds())
+	}
+
+	prevLines := r.lyricLines
+	r.lyricLines = targetLines
+	r.prepareLyricLines()
+	highlightLine := (r.lyricLines - 1) / 2
+	out := make([]string, len(r.lyrics))
+	for i, raw := range r.lyrics {
+		hasAnsi := strings.Contains(raw, "\033[")
+		line := raw
+		if i == highlightLine && !hasAnsi {
+			line = r.lyricNowScrollBar.Tick(maxLen, line)
+			line = strings.Trim(line, " ")
+		}
+		if !hasAnsi {
+			line = runewidth.Truncate(line, maxLen, "")
+			if i == highlightLine {
+				line = styleLyricText(line, lyricActiveColor())
+			} else {
+				line = styleLyricText(line, lyricInactiveColor())
+			}
+		} else {
+			visibleContent := stripAnsiCodes(line)
+			if runewidth.StringWidth(visibleContent) > maxLen {
+				truncated := runewidth.Truncate(visibleContent, maxLen, "")
+				if i == highlightLine {
+					line = styleLyricText(truncated, lyricActiveColor())
+				} else {
+					line = styleLyricText(truncated, lyricInactiveColor())
+				}
+			}
+		}
+		out[i] = line
+	}
+	r.lyricLines = prevLines
+	return out
+}
+
 // GetLyricPosition returns the current lyric display position.
 // Returns (startRow, lineCount). If lyrics are not visible, returns (0, 0).
 func (r *LyricRenderer) GetLyricPosition() (startRow int, lineCount int) {
@@ -604,4 +671,49 @@ func (r *LyricRenderer) GetLyricPosition() (startRow int, lineCount int) {
 		return 0, 0
 	}
 	return r.lyricStartRow, r.lyricLines
+}
+
+func overlayGridCover(viewResult string, cover GridCover, localCoverRow, usableRows, windowWidth int) string {
+	if len(cover.RowsText) == 0 || cover.Cols <= 0 || usableRows <= 0 {
+		return viewResult
+	}
+	lines := strings.Split(viewResult, "\n")
+	if usableRows > len(lines) {
+		usableRows = len(lines)
+	}
+	if localCoverRow < 0 {
+		localCoverRow = 0
+	}
+	if maxStart := max(0, usableRows-len(cover.RowsText)); localCoverRow > maxStart {
+		localCoverRow = maxStart
+	}
+	for y, coverRow := range cover.RowsText {
+		idx := localCoverRow + y
+		if idx < 0 || idx >= usableRows {
+			continue
+		}
+		lines[idx] = overlayCoverRowOnLine(lines[idx], cover.StartCol, cover.Cols, coverRow, windowWidth)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func overlayCoverRowOnLine(line string, coverCol0, coverWidth int, coverRow string, windowWidth int) string {
+	if windowWidth > 0 && coverCol0+coverWidth > windowWidth {
+		return line
+	}
+	if line == "" {
+		if coverCol0 > 0 {
+			return strings.Repeat(" ", coverCol0) + coverRow
+		}
+		return coverRow
+	}
+	left := xansi.Cut(line, 0, coverCol0)
+	if lw := xansi.StringWidth(left); lw < coverCol0 {
+		left += strings.Repeat(" ", coverCol0-lw)
+	}
+	right := ""
+	if windowWidth > coverCol0+coverWidth {
+		right = xansi.Cut(line, coverCol0+coverWidth, windowWidth)
+	}
+	return left + coverRow + right
 }

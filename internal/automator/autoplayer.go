@@ -50,11 +50,14 @@ func (p *AutoPlayer) Start() error {
 	if mode == types.PmUnknown {
 		mode = p.backend.Mode()
 	}
+	var sourceName string
 	switch p.options.Playlist {
 	case configs.AutoPlayerPlaylistDailyReco:
 		songs, err = netease.FetchDailySongs()
+		sourceName = "每日推荐歌曲"
 	case configs.AutoPlayerPlaylistLike:
 		songs, err = netease.FetchLikeSongs(p.user.UserId, getAll)
+		sourceName = "我喜欢的音乐"
 	case configs.AutoPlayerPlaylistNo:
 		fallthrough
 	default:
@@ -62,12 +65,18 @@ func (p *AutoPlayer) Start() error {
 		if playlistName != "" {
 			// name:xxx
 			songs, err = netease.FetchUserPlaylistByName(p.user.UserId, playlistName, getAll)
+			sourceName = playlistName
 		} else {
 			songs = p.backend.Playlist()
 		}
 	}
 	if err != nil {
 		return err
+	}
+	if sourceName != "" {
+		if setter, ok := p.backend.(interface{ SetPlayingSource(string) }); ok {
+			setter.SetPlayingSource(sourceName)
+		}
 	}
 
 	length := len(songs)

@@ -48,8 +48,10 @@ type Netease struct {
 	lastfm *lastfm.Client
 
 	*model.App
-	login  *LoginPage
-	search *SearchPage
+	login          *LoginPage
+	search         *SearchPage
+	nowPlayingPage *NowPlayingPage
+	eventHandler   *EventHandler
 
 	lyricService *lyric.Service
 
@@ -109,6 +111,7 @@ func NewNetease(app *model.App) *Netease {
 
 	n.login = NewLoginPage(n)
 	n.search = NewSearchPage(n)
+	n.nowPlayingPage = NewNowPlayingPage(n)
 	n.App = app
 
 	n.shareSvc = composer.NewShareService()
@@ -315,6 +318,7 @@ func (n *Netease) InitHook(_ *model.App) {
 			// 如果加载失败，记录错误但不影响启动
 			slog.Warn("Failed to load playlist state", slogx.Error(err))
 		}
+		n.player.LoadPlayingSource()
 		n.Rerender(false)
 
 		// 获取扩展信息
@@ -436,14 +440,14 @@ func (n *Netease) InitHook(_ *model.App) {
 				"debug", configs.AppConfig.Main.Debug,
 				"seenVersion", seen.Version,
 			)
-		if shouldShow {
-			if !configs.AppConfig.Main.Debug {
-				if err := table.SetByKVModel(storage.ChangelogSeen{}, storage.ChangelogSeen{Version: types.AppVersion}); err != nil {
-					slog.Error("changelog: failed to persist seen version", slogx.Error(err))
-				} else {
-					slog.Debug("changelog: persisted seen version", "version", types.AppVersion)
+			if shouldShow {
+				if !configs.AppConfig.Main.Debug {
+					if err := table.SetByKVModel(storage.ChangelogSeen{}, storage.ChangelogSeen{Version: types.AppVersion}); err != nil {
+						slog.Error("changelog: failed to persist seen version", slogx.Error(err))
+					} else {
+						slog.Debug("changelog: persisted seen version", "version", types.AppVersion)
+					}
 				}
-			}
 				app := n.App
 				slog.Debug("changelog: scheduling AfterFunc", "hasApp", app != nil)
 				time.AfterFunc(max(configs.AppConfig.Startup.ToModel().LoadingDuration, time.Second)-750*time.Millisecond, func() {
@@ -579,6 +583,27 @@ func (n *Netease) GetDesktopLyricsLines() (curLine, nextLine desktop_lyrics.Lyri
 	return desktop_lyrics.LyricLine{}, desktop_lyrics.LyricLine{}, -1
 }
 
+// SetEventHandler attaches the event handler used by custom pages such as NowPlayingPage.
+func (n *Netease) SetEventHandler(h *EventHandler) {
+	n.eventHandler = h
+}
+
+// NowPlayingPage returns the standalone playback page (album cover + metadata + lyrics).
+func (n *Netease) NowPlayingPage() *NowPlayingPage {
+	return n.nowPlayingPage
+}
+
+// ToggleNowPlayingPage switches between the pure playback page and the main menu page.
+func (n *Netease) ToggleNowPlayingPage() model.Page {
+	if n.nowPlayingPage == nil {
+		return n.MustMain()
+	}
+	if n.CurPage() == n.nowPlayingPage {
+		return n.MustMain()
+	}
+	return n.nowPlayingPage
+}
+
 // GetCoverWidth returns the cover image width in columns, or 0 if cover is disabled.
 func (n *Netease) GetCoverWidth() int {
 	if n.coverRenderer == nil {
@@ -593,6 +618,15 @@ func (n *Netease) GetCoverEndColumn() int {
 		return 0
 	}
 	return n.coverRenderer.GetCoverEndColumn()
+}
+
+// PrepareGridCover returns the current grid-resident cover overlay (Kitty
+// Unicode placeholders or Halfblocks), if active and ready.
+func (n *Netease) PrepareGridCover(a *model.App, main *model.Main) (GridCover, bool) {
+	if n == nil || n.coverRenderer == nil {
+		return GridCover{}, false
+	}
+	return n.coverRenderer.PrepareGridCover(a, main)
 }
 
 // GetLyricPosition returns the current lyric display position.

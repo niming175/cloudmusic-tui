@@ -66,6 +66,7 @@ func runPlayer(_ *gcli.Command, _ []string) error {
 		netease      = ui.NewNetease(model.NewApp(opts))
 		eventHandler = ui.NewEventHandler(netease)
 	)
+	netease.SetEventHandler(eventHandler)
 	eventHandler.RegisterGlobalHotkeys(opts)
 	netease.With(
 		model.WithHook(netease.InitHook, netease.CloseHook),
@@ -82,10 +83,18 @@ func runPlayer(_ *gcli.Command, _ []string) error {
 			options.DynamicRowCount = configs.AppConfig.Theme.DynamicMenuRows
 			options.CenterEverything = configs.AppConfig.Theme.CenterEverything
 
-		// 状态栏：若配置启用，注入队列位置与音质中间文本
-		if options.StatusBar != nil {
-			options.StatusBar = ui.NewQueueQualityStatusBar(netease.Player())
-		}
+			// 状态栏：若配置启用，注入队列位置与音质中间文本
+			if options.StatusBar != nil {
+				options.StatusBar = ui.NewQueueQualityStatusBar(netease.Player())
+			}
+
+			if configs.AppConfig.Theme.HideMenu {
+				if options.EnableStartup {
+					options.InitPage = model.NewStartup(&options.StartupOptions, netease.NowPlayingPage())
+				} else {
+					options.InitPage = netease.NowPlayingPage()
+				}
+			}
 
 			if options.DynamicRowCount {
 				// BottomHeight 是底部组件的最大预估高度，用于告诉 foxful-cli

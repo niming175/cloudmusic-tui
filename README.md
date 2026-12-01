@@ -629,6 +629,7 @@ musicfox upgrade-config
 | `actionOfSelected`                  | 对于选中项或当前播放的操作    | `m`                                          |
 | `actionOfPlayingSong`               | 对于当前播放的操作            | `M`                                          |
 | `switchTheme`                       | 切换主题样式                  | *(无，可通过右键菜单触发)*                      |
+| `toggleNowPlaying`                  | 切换纯净播放页/歌单           | `i`                                             |
 | `toggleSortOrder`                   | 切换排序顺序（电台/播客列表） | `|`                                          |
 
 注意：

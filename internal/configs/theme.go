@@ -40,6 +40,8 @@ type ThemeConfig struct {
 	MaxTitleStartRow int `koanf:"maxTitleStartRow"`
 	// 界面全部居中
 	CenterEverything bool `koanf:"centerEverything"`
+	// 主界面是否默认隐藏上方歌单列表（进入纯净播放页，可按快捷键切换）
+	HideMenu bool `koanf:"hideMenu"`
 	// 是否显示状态栏（面包屑导航路径 + 时间）
 	StatusBar bool `koanf:"statusBar"`
 	// 状态栏位置

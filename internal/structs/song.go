@@ -11,6 +11,7 @@ import (
 type Song struct {
 	Id               int64         `json:"id"`
 	Name             string        `json:"name"`
+	Alias            string        `json:"alias,omitempty"`
 	Alg              string        `json:"alg"` // 每日推荐，私人FM回传使用
 	Duration         time.Duration `json:"duration"`
 	Artists          []Artist      `json:"artists"`
@@ -26,6 +27,21 @@ func (s Song) ArtistName() string {
 		artistNames = append(artistNames, artist.Name)
 	}
 	return strings.Join(artistNames, ",")
+}
+
+// parseAliasFromJson extracts non-empty alias strings from the given JSON path
+// (e.g. "alia" or "alias") and joins them with " / ".
+func parseAliasFromJson(data []byte, keys ...string) string {
+	var aliases []string
+	_, _ = jsonparser.ArrayEach(data, func(value []byte, dataType jsonparser.ValueType, _ int, _ error) {
+		if dataType != jsonparser.String {
+			return
+		}
+		if s, err := jsonparser.ParseString(value); err == nil && strings.TrimSpace(s) != "" {
+			aliases = append(aliases, strings.TrimSpace(s))
+		}
+	}, keys...)
+	return strings.Join(aliases, " / ")
 }
 
 // NewSongFromShortNameSongsJson 从歌单获取数据
@@ -44,6 +60,7 @@ func NewSongFromShortNameSongsJson(json []byte) (Song, error) {
 	if name, err := jsonparser.GetString(json, "name"); err == nil {
 		song.Name = name
 	}
+	song.Alias = parseAliasFromJson(json, "alia")
 	if alg, err := jsonparser.GetString(json, "alg"); err == nil {
 		song.Alg = alg
 	}
@@ -80,6 +97,10 @@ func NewSongFromCommonJson(json []byte) (Song, error) {
 
 	if name, err := jsonparser.GetString(json, "name"); err == nil {
 		song.Name = name
+	}
+	song.Alias = parseAliasFromJson(json, "alias")
+	if song.Alias == "" {
+		song.Alias = parseAliasFromJson(json, "alia")
 	}
 	if alg, err := jsonparser.GetString(json, "alg"); err == nil {
 		song.Alg = alg
@@ -118,6 +139,7 @@ func NewSongFromIntelligenceJson(json []byte) (Song, error) {
 	if name, err := jsonparser.GetString(json, "songInfo", "name"); err == nil {
 		song.Name = name
 	}
+	song.Alias = parseAliasFromJson(json, "songInfo", "alia")
 	if duration, err := jsonparser.GetInt(json, "songInfo", "dt"); err == nil {
 		song.Duration = time.Millisecond * time.Duration(duration)
 	}
@@ -218,6 +240,7 @@ func NewSongFromCloudJson(json []byte) (Song, error) {
 	if name, err := jsonparser.GetString(json, "songName"); err == nil {
 		song.Name = name
 	}
+	song.Alias = parseAliasFromJson(json, "simpleSong", "alia")
 	if duration, err := jsonparser.GetInt(json, "simpleSong", "dt"); err == nil {
 		song.Duration = time.Millisecond * time.Duration(duration)
 	}

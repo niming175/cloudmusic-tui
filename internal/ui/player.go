@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -78,6 +79,7 @@ type Player struct {
 	lastMode         types.Mode
 	playingMenuKey   string // 正在播放的菜单Key
 	playingMenu      Menu
+	playingSource    string // 播放来源名称（歌单/菜单标题）
 
 	lyricService *lyric.Service
 
@@ -191,6 +193,48 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 	})
 
 	return p
+}
+
+// SetPlayingSource sets and persists the current playback source label.
+func (p *Player) SetPlayingSource(name string) {
+	p.playingSource = name
+	if storage.DBManager == nil {
+		return
+	}
+	table := storage.NewTable()
+	_ = table.SetByKVModel(storage.PlayingSource{}, storage.PlayingSource{Name: name})
+}
+
+// LoadPlayingSource restores the persisted playback source label if available.
+func (p *Player) LoadPlayingSource() {
+	if storage.DBManager == nil {
+		return
+	}
+	table := storage.NewTable()
+	if data, err := table.GetByKVModel(storage.PlayingSource{}); err == nil && len(data) > 0 {
+		var src storage.PlayingSource
+		if err := json.Unmarshal(data, &src); err == nil && src.Name != "" {
+			p.playingSource = src.Name
+		}
+	}
+}
+
+// PlayingSource returns the display label of the current playback source.
+func (p *Player) PlayingSource() string {
+	if p.playingSource != "" {
+		return p.playingSource
+	}
+	song := p.CurSong()
+	if song.DjRadioEpisodeId != 0 && song.DjRadio.Name != "" {
+		return song.DjRadio.Name
+	}
+	if p.playingMenuKey == "Intelligent" {
+		return "心动模式"
+	}
+	if len(p.Playlist()) > 0 {
+		return "当前播放列表"
+	}
+	return ""
 }
 
 // InPlayingMenu 是否处于正在播放的菜单中
@@ -597,6 +641,7 @@ func (p *Player) Intelligence(appendMode bool) model.Page {
 	} else {
 		p.SetMode(types.PmIntelligent)
 		p.playingMenuKey = "Intelligent"
+		p.SetPlayingSource("心动模式")
 		_ = p.playlistManager.Initialize(0, append([]structs.Song{playlist.songs[selectedIndex]}, songs...))
 		p.playlistUpdateAt = time.Now()
 		song = p.Playlist()[0]

@@ -24,3 +24,21 @@ func (p PlayerSnapshot) GetTableName() string {
 func (p PlayerSnapshot) GetKey() string {
 	return "playlist_snapshot"
 }
+
+// PlayingSource persists the display name of the current playback source
+// (e.g. playlist or menu title) independently of playlistManager snapshots.
+type PlayingSource struct {
+	Name string `json:"name"`
+}
+
+func (p PlayingSource) GetDbName() string {
+	return types.AppDBName
+}
+
+func (p PlayingSource) GetTableName() string {
+	return "default_bucket"
+}
+
+func (p PlayingSource) GetKey() string {
+	return "playing_source"
+}

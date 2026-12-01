@@ -271,7 +271,7 @@ type DesktopLyricsConfig struct {
 
 // CoverConfig 封面图显示设置
 type CoverConfig struct {
-	// 是否显示封面图（需要支持Kitty图形协议的终端）
+	// 是否显示封面图（自动探测 Kitty / Sixel / iTerm2 / Halfblocks 协议，支持 tmux）
 	Show bool `koanf:"show"`
 	// 封面图宽度占窗口宽度的比例（取值范围 0.1-0.8）
 	WidthRatio float64 `koanf:"widthRatio"`
@@ -283,7 +283,7 @@ type CoverConfig struct {
 	SpinFPS int `koanf:"spinFPS"`
 	// 旋转一圈的时长（秒，取值范围 1-30，默认 6）
 	SpinDuration int `koanf:"spinDuration"`
-	// Opt in to static tmux cover passthrough with resizing and rate limits.
+	// Deprecated: tmux passthrough and Unicode placeholder rendering are enabled automatically.
 	TmuxPassthrough bool `koanf:"tmuxPassthrough"`
 }
 

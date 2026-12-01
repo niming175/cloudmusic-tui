@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"log/slog"
 	"os"
 	"runtime"
@@ -11,8 +12,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	lipgloss "charm.land/lipgloss/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/model"
+	xansi "github.com/charmbracelet/x/ansi"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
@@ -180,26 +182,45 @@ func logTmuxCoverDisabledOnce() {
 	})
 }
 
+// GridCover holds a grid-resident cover image ready to be embedded into TUI cells.
+type GridCover struct {
+	Key      string
+	StartCol int // 0-indexed column
+	Cols     int
+	Rows     int
+	RowsText []string
+}
+
 // CoverRenderer is a dedicated UI component for rendering album cover images
-// using the Kitty graphics protocol.
+// using ratatui-image-style protocol auto-detection (Kitty Unicode placeholders,
+// Halfblocks, iTerm2, and Sixel, with automatic tmux passthrough support).
 type CoverRenderer struct {
 	netease      *Netease
 	state        playerRendererState
 	imageCache   *kitty.ImageCache
 	kittySupport bool
+	picker       kitty.Picker
 
 	mu sync.Mutex
 	// writeMu serializes direct os.Stdout writes from the render thread, the
-	// animation goroutine and Close(), so kitty sequences never interleave
+	// animation goroutine and Close(), so escape sequences never interleave
 	// and corrupt the escape stream.
 	writeMu       sync.Mutex
 	currentSongId int64  // Track currently displayed song to avoid redundant renders
-	cachedSeq     string // Cached kitty sequence
+	cachedSeq     string // Cached non-grid sequence (iTerm2/Sixel)
 	lastStartRow  int    // Last rendered start row position
 	lastStartCol  int    // Last rendered start column position
-	imageRendered bool   // Whether the image has been rendered to terminal
+	imageRendered bool   // Whether a non-grid image has been rendered to terminal
 	forceRerender bool   // Force re-render on next View call (set after resize)
 	skipFrames    int    // Number of View calls to skip before rendering (for resize timing)
+
+	activeVirtualID uint32   // Active Kitty virtual placement image ID (U=1)
+	gridCacheKey    string   // Cache key for gridRows
+	gridRows        []string // Pre-rendered placeholder or halfblock rows
+	fetchingKey     string   // In-flight async static image fetch key
+	fetchCancel     context.CancelFunc
+	lastWinW        int
+	lastWinH        int
 
 	animImageID     uint32      // ID for animated cover
 	lastAngle       float64     // Last rendered rotation angle
@@ -214,16 +235,11 @@ type CoverRenderer struct {
 	rows int
 
 	// lastBgTransparent tracks whether the previous frame used a transparent
-	// app background. When it changes, the cached kitty sequence is invalidated
-	// so the cover is re-rendered with the correct z-index.
+	// app background. When it changes, cached sequences are invalidated.
 	lastBgTransparent bool
 
 	// placeFailAt/placeBackoff implement an exponential retry backoff after
-	// a failed placement (tmux pane offset query): without it, render
-	// retries (song change, resize, mouse-driven rerender — even while
-	// music is paused) would regenerate and rewrite megabytes of animation
-	// frame data every frame while the offset query keeps failing. Guarded
-	// by mu.
+	// a failed placement (tmux pane offset query for non-grid protocols). Guarded by mu.
 	placeFailAt  time.Time
 	placeBackoff time.Duration
 
@@ -257,12 +273,14 @@ type renderResult struct {
 // NewCoverRenderer creates a new cover image renderer component.
 func NewCoverRenderer(netease *Netease, state playerRendererState) *CoverRenderer {
 	kittySupport := kitty.IsSupported()
+	picker := kitty.DetectedPicker()
 
 	r := &CoverRenderer{
 		netease:          netease,
 		state:            state,
 		imageCache:       kitty.NewImageCache(10),
 		kittySupport:     kittySupport,
+		picker:           picker,
 		animImageID:      kitty.NewImageID(),
 		renderChan:       make(chan renderResult, 1),
 		tmuxImageLimiter: newTmuxImageLimiter(time.Now()),
@@ -271,8 +289,22 @@ func NewCoverRenderer(netease *Netease, state playerRendererState) *CoverRendere
 	return r
 }
 
+func (r *CoverRenderer) protocol() kitty.ProtocolType {
+	if r.picker.Protocol != kitty.ProtocolNone {
+		return r.picker.Protocol
+	}
+	if r.kittySupport {
+		return kitty.ProtocolKitty
+	}
+	return kitty.ProtocolNone
+}
+
+func (r *CoverRenderer) isTmux() bool {
+	return r.picker.IsTmux || kitty.UseTmuxPassthrough()
+}
+
 func (r *CoverRenderer) logCoverEnvSnapshot() {
-	show, spin, tmuxPass := false, false, false
+	show, spin := false, false
 	var frameRate configs.FrameRate
 	visualizerEnable := false
 	playerEngine := ""
@@ -280,7 +312,6 @@ func (r *CoverRenderer) logCoverEnvSnapshot() {
 	if cfg := configs.AppConfig; cfg != nil {
 		show = cfg.Main.Lyric.Cover.Show
 		spin = cfg.Main.Lyric.Cover.Spin
-		tmuxPass = cfg.Main.Lyric.Cover.TmuxPassthrough
 		frameRate = cfg.Main.FrameRate
 		visualizerEnable = cfg.Main.Visualizer.Enable
 		playerEngine = cfg.Player.Engine
@@ -293,12 +324,13 @@ func (r *CoverRenderer) logCoverEnvSnapshot() {
 		slog.Uint64("rssBytes", processRSSBytes()),
 		slog.String("TERM", os.Getenv("TERM")),
 		slog.String("TERM_PROGRAM", os.Getenv("TERM_PROGRAM")),
-		slog.Bool("tmux", os.Getenv("TMUX") != ""),
-		slog.Bool("kittySupport", r.kittySupport),
-		slog.Bool("kittyTmuxPassthrough", kitty.UseTmuxPassthrough()),
+		slog.Bool("tmux", r.isTmux()),
+		slog.String("protocol", r.protocol().String()),
+		slog.Bool("tmuxPassthrough", r.picker.TmuxPassthrough),
+		slog.Int("cellWidthPx", int(r.picker.FontSize.Width)),
+		slog.Int("cellHeightPx", int(r.picker.FontSize.Height)),
 		slog.Bool("cover.show", show),
 		slog.Bool("cover.spin", spin),
-		slog.Bool("cover.tmuxPassthrough", tmuxPass),
 		slog.Int("frameRate", int(frameRate)),
 		slog.Bool("visualizer.enable", visualizerEnable),
 		slog.String("player.engine", playerEngine),
@@ -309,13 +341,7 @@ func (r *CoverRenderer) logCoverEnvSnapshot() {
 
 // IsEnabled returns whether cover rendering is enabled and supported.
 func (r *CoverRenderer) IsEnabled() bool {
-	if !r.kittySupport || !configs.AppConfig.Main.Lyric.Cover.Show {
-		return false
-	}
-	// Require an explicit opt-in before sending image payloads through tmux.
-	// The enabled path uses static covers, resizing, rate limits and cooldown.
-	if kitty.UseTmuxPassthrough() && !configs.AppConfig.Main.Lyric.Cover.TmuxPassthrough {
-		logTmuxCoverDisabledOnce()
+	if configs.AppConfig == nil || !r.kittySupport || !configs.AppConfig.Main.Lyric.Cover.Show {
 		return false
 	}
 	return true
@@ -343,10 +369,14 @@ func (r *CoverRenderer) Update(msg tea.Msg, a *model.App) {
 		r.lastStartRow = 0
 		r.lastStartCol = 0
 		r.currentSongId = 0
+		r.gridCacheKey = ""
+		r.gridRows = nil
 		r.forceRerender = true // Force re-render on next View call
 		r.cols = 0             // Reset to trigger recalculation in View
 		r.rows = 0
-		r.skipFrames = 2 // Skip 2 frames to let bubbletea finish redrawing
+		if !r.protocol().IsGridProtocol() {
+			r.skipFrames = 2 // Skip 2 frames for non-grid protocols to let bubbletea finish redrawing
+		}
 		r.mu.Unlock()
 	}
 }
@@ -355,11 +385,12 @@ func (r *CoverRenderer) Update(msg tea.Msg, a *model.App) {
 func (r *CoverRenderer) calculateDimensions() {
 	main := r.netease.MustMain()
 	spaceHeight := r.netease.EffectiveWindowHeight() - FixedTopBottomRows - main.MenuBottomRow() - r.netease.SpectrumLines(main)
+	r.cols, r.rows = r.dimensionsForSpace(spaceHeight)
+}
 
+func (r *CoverRenderer) dimensionsForSpace(spaceHeight int) (cols, rows int) {
 	if spaceHeight < MinSpaceHeight {
-		r.rows = 0
-		r.cols = 0
-		return
+		return 0, 0
 	}
 
 	// Get width ratio from config, default to 0.3 if not set or invalid
@@ -369,18 +400,19 @@ func (r *CoverRenderer) calculateDimensions() {
 	}
 
 	windowWidth := r.netease.WindowWidth()
-	r.cols = max(int(float64(windowWidth)*widthRatio), MinCoverCols) // Minimum width
+	cols = max(int(float64(windowWidth)*widthRatio), MinCoverCols)
 
 	// Calculate rows to maintain square visual aspect ratio
 	// Terminal cells are typically 2:1 (twice as tall as wide, e.g., 8x16 pixels)
 	// So rows = cols / 2 makes the image appear visually square
-	r.rows = max(r.cols/TerminalCellAspectRatio, MinCoverRows)
+	rows = max(cols/TerminalCellAspectRatio, MinCoverRows)
 	// Don't exceed available space
-	if r.rows > spaceHeight {
-		r.rows = spaceHeight
+	if rows > spaceHeight {
+		rows = spaceHeight
 		// Adjust cols to maintain square aspect ratio (cols = rows * 2)
-		r.cols = r.rows * TerminalCellAspectRatio
+		cols = rows * TerminalCellAspectRatio
 	}
+	return cols, rows
 }
 
 // rectsOverlap returns true if two rectangles overlap.
@@ -400,11 +432,396 @@ func isAppBackgroundTransparent(a *model.App) bool {
 	return isNoColor
 }
 
-// View renders the cover image component.
-// This component writes directly to stdout for kitty graphics,
-// bypassing bubbletea's rendering pipeline which may not handle APC sequences correctly.
+func (r *CoverRenderer) triggerRerender() {
+	if r.netease != nil && r.netease.App != nil {
+		r.netease.Rerender(false)
+	}
+}
+
+func (r *CoverRenderer) wrapForTmux(seq string) string {
+	if r.isTmux() {
+		return xansi.TmuxPassthrough(seq)
+	}
+	return seq
+}
+
+func appBackgroundColorAndKey(a *model.App) (color.Color, string) {
+	if a == nil || isAppBackgroundTransparent(a) {
+		return nil, "transparent"
+	}
+	bg := a.StyleSet().AppBackground.GetBackground()
+	cr, cg, cb, ca := bg.RGBA()
+	return bg, fmt.Sprintf("%d:%d:%d:%d", cr, cg, cb, ca)
+}
+
+// PrepareGridCover prepares grid-resident cover rows (Kitty Unicode placeholders
+// or Halfblocks) for embedding into the TUI cell grid. Non-grid protocols
+// (iTerm2/Sixel) return false and render in View instead.
+func (r *CoverRenderer) PrepareGridCover(a *model.App, main *model.Main) (GridCover, bool) {
+	if !r.IsEnabled() || !r.protocol().IsGridProtocol() {
+		return GridCover{}, false
+	}
+	winW := r.netease.WindowWidth()
+	winH := r.netease.EffectiveWindowHeight()
+	r.mu.Lock()
+	if r.cols == 0 || r.rows == 0 || r.lastWinW != winW || r.lastWinH != winH {
+		r.lastWinW = winW
+		r.lastWinH = winH
+		r.calculateDimensions()
+	}
+	cols, rows := r.cols, r.rows
+	r.mu.Unlock()
+
+	if rows == 0 || cols == 0 || rows > winH-FixedTopBottomRows {
+		return GridCover{}, false
+	}
+
+	coverStartCol := max(main.MenuStartColumn(), 1)
+	if main.CenterEverything() {
+		if c, _, _ := centeredCoverLyricLayout(winW, cols); c > 0 {
+			coverStartCol = c
+		}
+	}
+	return r.PrepareGridCoverWithBounds(a, max(0, coverStartCol-1), cols, rows)
+}
+
+// PrepareGridCoverWithBounds prepares a grid-resident cover for explicit (coverCol0, cols, rows) bounds.
+func (r *CoverRenderer) PrepareGridCoverWithBounds(a *model.App, coverCol0, cols, rows int) (GridCover, bool) {
+	if !r.IsEnabled() || !r.protocol().IsGridProtocol() || cols <= 0 || rows <= 0 {
+		return GridCover{}, false
+	}
+
+	playerState := r.state.State()
+	if playerState != types.Playing && playerState != types.Paused {
+		r.mu.Lock()
+		oldID := r.activeVirtualID
+		r.activeVirtualID = 0
+		r.gridCacheKey = ""
+		r.gridRows = nil
+		r.currentSongId = 0
+		r.mu.Unlock()
+		if oldID != 0 {
+			r.writeStdout(r.wrapForTmux(kitty.DeleteImage(oldID)))
+		}
+		return GridCover{}, false
+	}
+
+	song := r.state.CurSong()
+	picUrl := getCoverUrl(song)
+	if picUrl == "" || song.Id == 0 {
+		return GridCover{}, false
+	}
+
+	proto := r.protocol()
+	spin := configs.AppConfig.Main.Lyric.Cover.Spin && !r.isTmux() && proto == kitty.ProtocolKitty
+
+	if spin {
+		return r.prepareSpinningGridCover(song, picUrl, coverCol0, cols, rows, playerState)
+	}
+
+	appBg, bgKey := appBackgroundColorAndKey(a)
+	cacheKey := fmt.Sprintf("%d|%s|%d|%d|%s|%s", song.Id, picUrl, cols, rows, proto, bgKey)
+
+	r.mu.Lock()
+	if r.gridCacheKey == cacheKey && len(r.gridRows) == rows {
+		grid := GridCover{
+			Key:      cacheKey,
+			StartCol: coverCol0,
+			Cols:     cols,
+			Rows:     rows,
+			RowsText: r.gridRows,
+		}
+		r.mu.Unlock()
+		return grid, true
+	}
+	fetchingSame := r.fetchingKey == cacheKey
+	r.mu.Unlock()
+
+	if img, ok := r.imageCache.PeekImage(picUrl, cols, rows); ok {
+		var newRows []string
+		var newID, oldID uint32
+		if proto == kitty.ProtocolKitty {
+			newID = kitty.NewImageID()
+			seq, err := kitty.TransmitVirtual(img, cols, rows, newID, r.isTmux())
+			if err != nil {
+				slog.Debug("CoverRenderer: TransmitVirtual failed", slog.Any("error", err))
+				return GridCover{}, false
+			}
+			r.mu.Lock()
+			oldID = r.activeVirtualID
+			r.activeVirtualID = newID
+			r.mu.Unlock()
+			if oldID != 0 && oldID != newID {
+				seq = r.wrapForTmux(kitty.DeleteImage(oldID)) + seq
+			}
+			r.writeStdout(seq)
+			newRows = kitty.RenderKittyPlaceholders(newID, cols, rows)
+		} else {
+			newRows = kitty.RenderHalfblocks(img, cols, rows, appBg)
+		}
+
+		r.mu.Lock()
+		r.currentSongId = song.Id
+		r.gridCacheKey = cacheKey
+		r.gridRows = newRows
+		r.fetchingKey = ""
+		r.mu.Unlock()
+
+		return GridCover{
+			Key:      cacheKey,
+			StartCol: coverCol0,
+			Cols:     cols,
+			Rows:     rows,
+			RowsText: newRows,
+		}, true
+	}
+
+	if !fetchingSame {
+		r.mu.Lock()
+		if r.fetchCancel != nil {
+			r.fetchCancel()
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		r.fetchCancel = cancel
+		r.fetchingKey = cacheKey
+		r.mu.Unlock()
+
+		go func(ctx context.Context, url, key string, c, rw int) {
+			fetchCtx, fetchCancel := context.WithTimeout(ctx, 15*time.Second)
+			defer fetchCancel()
+			_, err := r.imageCache.GetImage(fetchCtx, url, c, rw)
+			if ctx.Err() != nil {
+				return
+			}
+			r.mu.Lock()
+			if r.fetchingKey == key && err != nil {
+				r.fetchingKey = ""
+			}
+			r.mu.Unlock()
+			if err == nil {
+				r.triggerRerender()
+			}
+		}(ctx, picUrl, cacheKey, cols, rows)
+	}
+
+	return GridCover{}, false
+}
+
+func (r *CoverRenderer) prepareSpinningGridCover(song structs.Song, picUrl string, coverCol0, cols, rows int, playerState types.State) (GridCover, bool) {
+	r.mu.Lock()
+	select {
+	case res := <-r.renderChan:
+		if res.songID == song.Id && res.ok {
+			if res.sequence != "" {
+				r.mu.Unlock()
+				r.writeStdout(res.sequence)
+				r.mu.Lock()
+			}
+			r.currentSongId = res.songID
+			r.animImageID = res.animID
+			r.activeVirtualID = res.animID
+			r.renderingID = 0
+			r.lastPlayerState = playerState
+			r.gridRows = kitty.RenderKittyPlaceholders(res.animID, cols, rows)
+			r.gridCacheKey = fmt.Sprintf("spin|%d|%d|%d|%d", res.songID, res.animID, cols, rows)
+		} else if r.renderingID == res.songID {
+			r.renderingID = 0
+		}
+	default:
+	}
+
+	if playerState != r.lastPlayerState && r.activeVirtualID != 0 {
+		id := r.activeVirtualID
+		r.lastPlayerState = playerState
+		r.mu.Unlock()
+		if playerState == types.Paused {
+			r.writeStdout(r.wrapForTmux(kitty.StopAnimation(id)))
+		} else if playerState == types.Playing {
+			r.writeStdout(r.wrapForTmux(kitty.StartAnimation(id)))
+		}
+		r.mu.Lock()
+	}
+
+	dimKey := fmt.Sprintf("spin|%d|%d|%d|%d", song.Id, r.activeVirtualID, cols, rows)
+	needStart := r.currentSongId != song.Id || len(r.gridRows) != rows || r.activeVirtualID == 0
+	if !needStart && r.gridCacheKey == dimKey {
+		grid := GridCover{
+			Key:      r.gridCacheKey,
+			StartCol: coverCol0,
+			Cols:     cols,
+			Rows:     rows,
+			RowsText: r.gridRows,
+		}
+		r.mu.Unlock()
+		return grid, true
+	}
+
+	if r.renderingID != song.Id {
+		if r.cancelFunc != nil {
+			r.cancelFunc()
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		r.cancelFunc = cancel
+		r.renderingID = song.Id
+		oldAnimID := r.activeVirtualID
+		if oldAnimID == 0 {
+			oldAnimID = r.animImageID
+		}
+		newAnimID := kitty.NewImageID()
+		r.mu.Unlock()
+
+		go r.runSpinVirtualWorker(ctx, song, picUrl, cols, rows, newAnimID, oldAnimID)
+		return GridCover{}, false
+	}
+
+	if r.activeVirtualID != 0 && r.currentSongId == song.Id && len(r.gridRows) == rows {
+		grid := GridCover{
+			Key:      r.gridCacheKey,
+			StartCol: coverCol0,
+			Cols:     cols,
+			Rows:     rows,
+			RowsText: r.gridRows,
+		}
+		r.mu.Unlock()
+		return grid, true
+	}
+	r.mu.Unlock()
+	return GridCover{}, false
+}
+
+func (r *CoverRenderer) runSpinVirtualWorker(ctx context.Context, song structs.Song, picUrl string, cols, rows int, animID, oldAnimID uint32) {
+	fetchCtx, fetchCancel := context.WithTimeout(ctx, 15*time.Second)
+	defer fetchCancel()
+
+	img, err := r.imageCache.GetImage(fetchCtx, picUrl, cols, rows)
+	if err != nil || img == nil || ctx.Err() != nil {
+		return
+	}
+
+	staticSeq, err := kitty.TransmitVirtual(img, cols, rows, animID, false)
+	if err == nil && ctx.Err() == nil {
+		if oldAnimID != 0 && oldAnimID != animID {
+			staticSeq = kitty.DeleteImage(oldAnimID) + staticSeq
+		}
+		r.writeStdout(staticSeq)
+		r.mu.Lock()
+		r.currentSongId = song.Id
+		r.animImageID = animID
+		r.activeVirtualID = animID
+		r.gridRows = kitty.RenderKittyPlaceholders(animID, cols, rows)
+		r.gridCacheKey = fmt.Sprintf("spin|%d|%d|%d|%d", song.Id, animID, cols, rows)
+		r.mu.Unlock()
+		r.triggerRerender()
+	}
+
+	fps := configs.AppConfig.Main.Lyric.Cover.SpinFPS
+	if fps <= 0 || fps > 60 {
+		fps = 30
+	}
+	frameDuration := 1000 / fps
+	spinDuration := configs.AppConfig.Main.Lyric.Cover.SpinDuration
+	if spinDuration <= 0 || spinDuration > 30 {
+		spinDuration = 6
+	}
+	frameCount := fps * spinDuration
+	step := 360.0 / float64(frameCount)
+	numWorkers := max(runtime.NumCPU(), 4)
+
+	type frameTask struct {
+		index int
+		angle float64
+	}
+	tasks := make(chan frameTask, numWorkers*2)
+	frameSeqs := make([]string, frameCount)
+	var resultMu sync.Mutex
+	srcRGBA := kitty.EnsureRGBA(img)
+
+	var wg sync.WaitGroup
+	for range numWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for task := range tasks {
+				if task.index%50 == 0 {
+					select {
+					case <-ctx.Done():
+						return
+					default:
+					}
+				}
+				seq := func() string {
+					rotated := kitty.RotateImagePooled(srcRGBA, task.angle)
+					defer kitty.PutPooledRGBA(rotated)
+					if task.index == 0 {
+						return ""
+					}
+					s, _ := kitty.TransmitFrame(rotated, animID, frameDuration)
+					return s
+				}()
+				resultMu.Lock()
+				frameSeqs[task.index] = seq
+				resultMu.Unlock()
+			}
+		}()
+	}
+
+	for i := range frameCount {
+		select {
+		case tasks <- frameTask{index: i, angle: float64(i) * step}:
+		case <-ctx.Done():
+			return
+		}
+	}
+	close(tasks)
+	wg.Wait()
+
+	if ctx.Err() != nil {
+		return
+	}
+
+	const transmitBatch = 16
+	var frameData strings.Builder
+	for i, seq := range frameSeqs {
+		if seq == "" {
+			continue
+		}
+		if i%transmitBatch == 0 && frameData.Len() > 0 {
+			if ctx.Err() != nil {
+				return
+			}
+			r.writeStdout(frameData.String())
+			frameData.Reset()
+		}
+		frameData.WriteString(seq)
+	}
+	if frameData.Len() > 0 {
+		if ctx.Err() != nil {
+			return
+		}
+		r.writeStdout(frameData.String())
+	}
+
+	animCtrl := kitty.SetFrameGap(animID, 1, frameDuration) + kitty.StartAnimation(animID)
+	select {
+	case <-ctx.Done():
+	case r.renderChan <- renderResult{
+		songID:   song.Id,
+		sequence: animCtrl,
+		animID:   animID,
+		ok:       true,
+	}:
+		r.triggerRerender()
+	}
+}
+
+// View renders the cover image component for non-grid protocols (iTerm2/Sixel).
+// Grid protocols (Kitty Unicode placeholders and Halfblocks) are embedded
+// directly into the TUI cell grid via PrepareGridCover + LyricRenderer.
 func (r *CoverRenderer) View(a *model.App, main *model.Main) (view string, lines int) {
 	if !r.IsEnabled() {
+		return "", 0
+	}
+	if r.protocol().IsGridProtocol() {
 		return "", 0
 	}
 
@@ -870,26 +1287,39 @@ func (r *CoverRenderer) View(a *model.App, main *model.Main) (view string, lines
 		return "", 0
 	}
 
-	// Fetch and generate kitty sequence
-	kittySeq, err := r.imageCache.GetOrFetch(context.Background(), picUrl, r.cols, r.rows)
+	// Fetch and encode non-grid sequence (iTerm2 / Sixel)
+	img, err := r.imageCache.GetImage(context.Background(), picUrl, r.cols, r.rows)
 	if err != nil {
 		slog.Debug("CoverRenderer: failed to fetch image", slog.Any("error", err))
 		return "", 0
 	}
-	if kittySeq == "" {
+	if img == nil {
+		return "", 0
+	}
+
+	var seq string
+	switch r.protocol() {
+	case kitty.ProtocolIterm2:
+		seq, err = kitty.EncodeIterm2(img, r.cols, r.rows, r.isTmux())
+	case kitty.ProtocolSixel:
+		seq, err = kitty.EncodeSixel(img, r.isTmux())
+	default:
+		seq, err = kitty.TransmitAndDisplay(img, r.cols, r.rows)
+	}
+	if err != nil || seq == "" {
 		return "", 0
 	}
 
 	// Cache the result and render
 	r.mu.Lock()
 	r.currentSongId = song.Id
-	r.cachedSeq = kittySeq
+	r.cachedSeq = seq
 	r.lastStartRow = coverStartRow
 	r.lastStartCol = coverStartCol
 	r.mu.Unlock()
 
 	// Write directly to stdout, delete old images when song changes
-	written := r.writeToTerminal(kittySeq, coverStartRow, coverStartCol, true)
+	written := r.writeToTerminal(seq, coverStartRow, coverStartCol, false)
 
 	r.mu.Lock()
 	// Only mark success when the write happened (tmux pane offset query may
@@ -1296,16 +1726,21 @@ func (r *CoverRenderer) ClearDisplayed() {
 		return
 	}
 
-	r.writeKitty(kitty.DeleteAllImages())
-
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
 	if r.cancelFunc != nil {
 		r.cancelFunc()
 		r.cancelFunc = nil
 	}
-
+	if r.fetchCancel != nil {
+		r.fetchCancel()
+		r.fetchCancel = nil
+	}
+	virtualID := r.activeVirtualID
+	wasRendered := r.imageRendered
+	r.activeVirtualID = 0
+	r.gridCacheKey = ""
+	r.gridRows = nil
+	r.fetchingKey = ""
 	r.imageRendered = false
 	r.cachedSeq = ""
 	r.currentSongId = 0
@@ -1313,6 +1748,13 @@ func (r *CoverRenderer) ClearDisplayed() {
 	r.renderingID = 0
 	r.lastStartRow = 0
 	r.lastStartCol = 0
+	r.mu.Unlock()
+
+	if virtualID != 0 {
+		r.writeStdout(r.wrapForTmux(kitty.DeleteImage(virtualID)))
+	} else if wasRendered && r.protocol() == kitty.ProtocolKitty {
+		r.writeKitty(kitty.DeleteAllImages())
+	}
 }
 
 // Close cleans up the cover renderer, clearing any displayed images.
@@ -1323,26 +1765,40 @@ func (r *CoverRenderer) Close() {
 	}
 
 	r.mu.Lock()
+	if r.cancelFunc != nil {
+		r.cancelFunc()
+		r.cancelFunc = nil
+	}
+	if r.fetchCancel != nil {
+		r.fetchCancel()
+		r.fetchCancel = nil
+	}
+	virtualID := r.activeVirtualID
 	wasRendered := r.imageRendered
+	startRow, startCol, rows := r.lastStartRow, r.lastStartCol, r.rows
+	r.activeVirtualID = 0
+	r.gridCacheKey = ""
+	r.gridRows = nil
+	r.fetchingKey = ""
 	r.mu.Unlock()
 
-	// Only attempt cleanup if an image was actually rendered
+	if virtualID != 0 {
+		r.writeStdout(r.wrapForTmux(kitty.DeleteAllImages()))
+		time.Sleep(10 * time.Millisecond)
+		r.ClearCache()
+		return
+	}
+
+	// Only attempt non-grid cleanup if a non-grid image was actually rendered
 	if !wasRendered {
 		r.ClearCache()
 		return
 	}
 
-	// Delete all Kitty graphics images
-	r.writeKitty(kitty.DeleteAllImages())
-
-	// In non-alt-screen mode, we need to be more aggressive with cleanup.
-	// Move cursor to where the image was and clear that area.
-	// Capture the geometry under the lock, then query the tmux pane offset
-	// outside it: the `tmux` subprocess can block for up to tmuxExecTimeout
-	// and must not stall other renderers holding r.mu.
-	r.mu.Lock()
-	startRow, startCol, rows := r.lastStartRow, r.lastStartCol, r.rows
-	r.mu.Unlock()
+	// Delete all Kitty graphics images if applicable
+	if r.protocol() == kitty.ProtocolKitty {
+		r.writeKitty(kitty.DeleteAllImages())
+	}
 
 	if startRow > 0 && startCol > 0 && rows > 0 {
 		// Build the clear-rows payload (clear each line, moving down).

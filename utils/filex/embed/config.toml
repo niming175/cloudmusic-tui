@@ -146,7 +146,7 @@ skipParseErr = false
 # 可选: "simple"(简单，默认), "smooth"(平滑), "wave"(波浪), "glow"(发光)
 renderMode = "smooth"
 
-# 封面图显示设置（需要支持Kitty图形协议的终端，如Kitty、WezTerm、Ghostty等）
+# 封面图显示设置（自动探测 Kitty / Sixel / iTerm2 / Halfblocks，并支持 tmux 透传）
 [main.lyric.cover]
 # 是否显示封面图
 show = false
@@ -162,9 +162,7 @@ spinFPS = 30
 # 旋转一圈的时长（秒，取值范围 1-30，默认 6）
 # 时长和帧率挂钩：60fps*6s=360帧，30fps*6s=180帧，30fps*12s=360帧
 spinDuration = 6
-# 是否允许在 tmux 内经 DCS 透传绘制封面，默认关闭，需要时手动开启
-# 开启后仅显示静态封面，并自动缩图、限流；写入缓慢时暂停传输后重试
-# 不使用 tmux 时，此设置不影响封面显示与旋转
+# [已废弃/兼容保留] 现已在 tmux 内自动开启 pane 透传并采用 Unicode 占位符网格渲染，无需手动开启
 tmuxPassthrough = false
 
 # 桌面歌词设置（目前仅支持 macOS）
@@ -251,6 +249,8 @@ dynamicMenuRows = false
 maxTitleStartRow = 12
 # 界面所有内容居中（实验性功能，未来版本中可能会大幅改动）
 centerEverything = false
+# 主界面是否默认隐藏上方歌单列表（进入纯净播放页，可按 i 切换回歌单）
+hideMenu = true
 # 主题颜色
 # 随机
 # primaryColor = "random"
