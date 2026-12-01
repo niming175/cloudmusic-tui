@@ -63,12 +63,7 @@ func (r *SpectrogramRenderer) LineCount(windowHeight, menuBottomRow int) int {
 		return 0
 	}
 	space := windowHeight - FixedTopBottomRows - menuBottomRow
-	neededLyricLines := 0
-	if space >= FullLyricLines {
-		neededLyricLines = FullLyricLines
-	} else if space >= CompactLyricLines {
-		neededLyricLines = CompactLyricLines
-	}
+	neededLyricLines := effectiveLyricLines(space)
 	barLines := max(0, space-neededLyricLines-SpectrumReservedLines)
 	if maxHeight := configs.AppConfig.Main.Visualizer.MaxBarHeight(); maxHeight > 0 {
 		barLines = min(barLines, maxHeight)

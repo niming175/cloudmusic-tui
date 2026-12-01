@@ -197,6 +197,8 @@ func (c VisualizerConfig) IsSpectrogram() bool {
 type LyricConfig struct {
 	// 显示歌词
 	Show bool `koanf:"show"`
+	// 终端内显示的歌词行数（<= 0 时使用默认值 5；建议设为奇数）
+	Lines int `koanf:"lines"`
 	// 显示歌词翻译
 	ShowTranslation bool `koanf:"showTranslation"`
 	// 偏移: ms
@@ -209,6 +211,14 @@ type LyricConfig struct {
 	Cover CoverConfig `koanf:"cover"`
 	// 桌面歌词设置
 	DesktopLyrics DesktopLyricsConfig `koanf:"desktopLyrics"`
+}
+
+// EffectiveLines 返回有效的终端歌词显示行数（未配置或 <= 0 时默认 5）。
+func (c LyricConfig) EffectiveLines() int {
+	if c.Lines <= 0 {
+		return 5
+	}
+	return c.Lines
 }
 
 // DesktopLyricsConfig 桌面歌词设置

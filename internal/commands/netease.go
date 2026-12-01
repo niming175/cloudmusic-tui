@@ -97,7 +97,7 @@ func runPlayer(_ *gcli.Command, _ []string) error {
 				if configs.AppConfig.Main.Visualizer.Enable {
 					spectrumRows = ui.DynamicMenuSpectrumLines // 最大预估频谱行数
 				}
-				options.BottomHeight = ui.DynamicMenuOverhead + ui.DynamicMenuLyricLines + spectrumRows + ui.DynamicMenuBottomLines
+				options.BottomHeight = ui.DynamicMenuOverhead + ui.DynamicMenuLyricHeight() + spectrumRows + ui.DynamicMenuBottomLines
 			}
 		},
 	)

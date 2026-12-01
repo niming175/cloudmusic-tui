@@ -27,6 +27,7 @@ type lyricCacheKey struct {
 	isRunning            bool
 	yrcEnabled           bool
 	showTranslation      bool
+	lyricLines           int
 	currentTimeHundredMs int64 // currentTimeMs / 100, ~100ms granularity
 	windowWidth          int
 	windowHeight         int
@@ -177,23 +178,48 @@ func stripAnsiCodes(s string) string {
 	return ansiEscapeRegex.ReplaceAllString(s, "")
 }
 
+// fullLyricLines 返回配置中的最大歌词行数（兜底为 FullLyricLines）。
+func fullLyricLines() int {
+	if configs.AppConfig != nil {
+		return configs.AppConfig.Main.Lyric.EffectiveLines()
+	}
+	return FullLyricLines
+}
+
+// effectiveLyricLines 根据当前可用垂直高度决定实际显示的歌词行数。
+func effectiveLyricLines(spaceHeight int) int {
+	if spaceHeight < MinSpaceHeight {
+		return 0
+	}
+	full := fullLyricLines()
+	if spaceHeight >= full {
+		return full
+	}
+	return min(CompactLyricLines, full)
+}
+
+// DynamicMenuLyricHeight 返回动态菜单模式下预留的歌词区域行数。
+func DynamicMenuLyricHeight() int {
+	return fullLyricLines() + 1
+}
+
 // Update handles UI messages, primarily for resizing and configuration updates.
 func (r *LyricRenderer) Update(msg tea.Msg, a *model.App) {
 	main := r.netease.MustMain()
 	specLines := r.netease.SpectrumLines(main)
 	spaceHeight := r.netease.EffectiveWindowHeight() - FixedTopBottomRows - main.MenuBottomRow() - specLines
 
-	if !r.isVisible || spaceHeight < MinSpaceHeight {
+	if !r.isVisible {
 		r.lyricLines = 0
 		return
 	}
 
-	endRow := r.netease.EffectiveWindowHeight() - EndRowMargin
-	if spaceHeight >= FullLyricLines {
-		r.lyricLines = FullLyricLines
-	} else {
-		r.lyricLines = CompactLyricLines
+	r.lyricLines = effectiveLyricLines(spaceHeight)
+	if r.lyricLines == 0 {
+		return
 	}
+
+	endRow := r.netease.EffectiveWindowHeight() - EndRowMargin
 	r.lyricStartRow = (main.MenuBottomRow() + specLines + endRow - r.lyricLines) / 2
 }
 
@@ -248,6 +274,7 @@ func (r *LyricRenderer) View(a *model.App, main *model.Main) (view string, lines
 		isRunning:            state.IsRunning,
 		yrcEnabled:           state.YRCEnabled,
 		showTranslation:      state.ShowTranslation,
+		lyricLines:           r.lyricLines,
 		currentTimeHundredMs: currentTimeMs / 100,
 		windowWidth:          r.netease.WindowWidth(),
 		windowHeight:         r.netease.EffectiveWindowHeight(),
@@ -433,10 +460,10 @@ func (r *LyricRenderer) buildLyricsCentered(_ *model.Main, lyricBuilder *strings
 	// grouped and centered together instead of drifting to opposite sides.
 	_, lyricStartCol, availableWidth := centeredCoverLyricLayout(windowWidth, coverWidth)
 
-	// 以 lyrics 数组的中心为高亮行（3 行模式索引 1，5 行模式索引 2）。
+	// 以 lyrics 数组的中心为高亮行（奇数行时位于正中）。
 	highlightLine := (r.lyricLines - 1) / 2
-	startLine := highlightLine - (r.lyricLines-1)/2
-	endLine := highlightLine + (r.lyricLines-1)/2
+	startLine := 0
+	endLine := r.lyricLines - 1
 	extraPadding := MinLyricExtraPadding + max(0, (availableWidth-LyricBaseWidth)/LyricPaddingDivisor)
 	lyricsMaxLength := availableWidth - extraPadding
 	if lyricsMaxLength < MinLyricWidth {
@@ -564,15 +591,9 @@ func (r *LyricRenderer) buildLyricsTraditional(main *model.Main, lyricBuilder *s
 		lyricBuilder.WriteString("\n")
 	}
 
-	switch r.lyricLines {
-	case 3:
-		for i := range 3 {
-			renderLine(i, i == 1)
-		}
-	case 5:
-		for i := range 5 {
-			renderLine(i, i == 2)
-		}
+	highlightLine := (r.lyricLines - 1) / 2
+	for i := range r.lyricLines {
+		renderLine(i, i == highlightLine)
 	}
 }
 

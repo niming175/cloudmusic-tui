@@ -50,3 +50,27 @@ func TestBuildYRCLineStringPreservesTextAndTranslation(t *testing.T) {
 		t.Errorf("visible lyric = %q, want %q", got, want)
 	}
 }
+
+func TestEffectiveLyricLinesRespectsConfig(t *testing.T) {
+	previousConfig := configs.AppConfig
+	t.Cleanup(func() { configs.AppConfig = previousConfig })
+
+	configs.AppConfig = &configs.Config{}
+	if got := effectiveLyricLines(20); got != 5 {
+		t.Errorf("default effectiveLyricLines(20) = %d, want 5", got)
+	}
+	if got := effectiveLyricLines(2); got != 0 {
+		t.Errorf("tight effectiveLyricLines(2) = %d, want 0", got)
+	}
+
+	configs.AppConfig.Main.Lyric.Lines = 9
+	if got := effectiveLyricLines(20); got != 9 {
+		t.Errorf("configured effectiveLyricLines(20) = %d, want 9", got)
+	}
+	if got := effectiveLyricLines(6); got != 3 {
+		t.Errorf("compact effectiveLyricLines(6) = %d, want 3", got)
+	}
+	if got := DynamicMenuLyricHeight(); got != 10 {
+		t.Errorf("DynamicMenuLyricHeight() = %d, want 10", got)
+	}
+}
