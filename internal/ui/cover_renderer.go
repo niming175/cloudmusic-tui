@@ -384,33 +384,76 @@ func (r *CoverRenderer) Update(msg tea.Msg, a *model.App) {
 // calculateDimensions calculates the cover image display dimensions.
 func (r *CoverRenderer) calculateDimensions() {
 	main := r.netease.MustMain()
-	spaceHeight := r.netease.EffectiveWindowHeight() - FixedTopBottomRows - main.MenuBottomRow() - r.netease.SpectrumLines(main)
+	spaceHeight := max(0, r.netease.EffectiveWindowHeight()-FixedTopBottomRows-main.MenuBottomRow()-r.netease.SpectrumLines(main)-2)
 	r.cols, r.rows = r.dimensionsForSpace(spaceHeight)
 }
 
+func (r *CoverRenderer) cellPixelSize() (cellW, cellH int) {
+	if r != nil && r.picker.FontSize.Width > 0 && r.picker.FontSize.Height > 0 {
+		return int(r.picker.FontSize.Width), int(r.picker.FontSize.Height)
+	}
+	return 10, 20
+}
+
 func (r *CoverRenderer) dimensionsForSpace(spaceHeight int) (cols, rows int) {
+	return r.dimensionsForSpaceWithMaxCols(spaceHeight, 0)
+}
+
+func (r *CoverRenderer) dimensionsForSpaceWithMaxCols(spaceHeight, maxCols int) (cols, rows int) {
 	if spaceHeight < MinSpaceHeight {
 		return 0, 0
 	}
 
-	// Get width ratio from config, default to 0.3 if not set or invalid
-	widthRatio := configs.AppConfig.Main.Lyric.Cover.WidthRatio
+	var (
+		widthRatio float64
+		minPx      int
+		maxPx      int
+	)
+	if configs.AppConfig != nil {
+		coverCfg := configs.AppConfig.Main.Lyric.Cover
+		widthRatio = coverCfg.WidthRatio
+		minPx = coverCfg.MinSize
+		maxPx = coverCfg.MaxSize
+	}
 	if widthRatio <= 0 || widthRatio > 1 {
 		widthRatio = DefaultCoverWidthRatio
 	}
 
-	windowWidth := r.netease.WindowWidth()
+	windowWidth := 0
+	if r != nil && r.netease != nil {
+		windowWidth = r.netease.WindowWidth()
+	}
 	cols = max(int(float64(windowWidth)*widthRatio), MinCoverCols)
 
-	// Calculate rows to maintain square visual aspect ratio
-	// Terminal cells are typically 2:1 (twice as tall as wide, e.g., 8x16 pixels)
-	// So rows = cols / 2 makes the image appear visually square
-	rows = max(cols/TerminalCellAspectRatio, MinCoverRows)
-	// Don't exceed available space
+	cellW, cellH := r.cellPixelSize()
+	if minPx > 0 && maxPx > 0 && minPx > maxPx {
+		minPx = maxPx
+	}
+	if minPx > 0 {
+		minColsFromPx := (minPx + cellW - 1) / cellW
+		if cols < minColsFromPx {
+			cols = minColsFromPx
+		}
+	}
+	if maxPx > 0 {
+		maxColsFromPx := max(MinCoverCols, maxPx/cellW)
+		if cols > maxColsFromPx {
+			cols = maxColsFromPx
+		}
+	}
+	if maxCols > 0 && cols > maxCols {
+		cols = maxCols
+	}
+
+	// Calculate rows to maintain visually square aspect ratio using cell pixel dimensions.
+	rows = max((cols*cellW+cellH/2)/cellH, MinCoverRows)
 	if rows > spaceHeight {
 		rows = spaceHeight
-		// Adjust cols to maintain square aspect ratio (cols = rows * 2)
-		cols = rows * TerminalCellAspectRatio
+		cols = max((rows*cellH+cellW/2)/cellW, 1)
+		if maxCols > 0 && cols > maxCols {
+			cols = maxCols
+			rows = min(spaceHeight, max((cols*cellW+cellH/2)/cellH, 1))
+		}
 	}
 	return cols, rows
 }
@@ -476,7 +519,7 @@ func (r *CoverRenderer) PrepareGridCover(a *model.App, main *model.Main) (GridCo
 		return GridCover{}, false
 	}
 
-	coverStartCol := max(main.MenuStartColumn(), 1)
+	coverStartCol := max(main.MenuStartColumn(), 2)
 	if main.CenterEverything() {
 		if c, _, _ := centeredCoverLyricLayout(winW, cols); c > 0 {
 			coverStartCol = c
@@ -507,10 +550,10 @@ func (r *CoverRenderer) PrepareGridCoverWithBounds(a *model.App, coverCol0, cols
 	}
 
 	song := r.state.CurSong()
-	picUrl := getCoverUrl(song)
-	if picUrl == "" || song.Id == 0 {
+	if song.Id == 0 && song.Name == "" {
 		return GridCover{}, false
 	}
+	picUrl := getCoverUrl(song)
 
 	proto := r.protocol()
 	spin := configs.AppConfig.Main.Lyric.Cover.Spin && !r.isTmux() && proto == kitty.ProtocolKitty
@@ -867,7 +910,7 @@ func (r *CoverRenderer) View(a *model.App, main *model.Main) (view string, lines
 	// Calculate start column. In centerEverything mode, center the cover and the
 	// lyric block together as a single group so they stay visually grouped and
 	// centered in the window; otherwise align with the menu arrow.
-	coverStartCol := max(main.MenuStartColumn(), 1)
+	coverStartCol := max(main.MenuStartColumn(), 2)
 	if main.CenterEverything() {
 		if c, _, _ := centeredCoverLyricLayout(r.netease.WindowWidth(), r.cols); c > 0 {
 			coverStartCol = c
@@ -1711,10 +1754,15 @@ func centeredCoverLyricLayout(windowWidth, coverWidth int) (coverStartCol, lyric
 }
 
 // getCoverUrl extracts the cover URL from a song, with resize parameter.
+// Falls back to NetEase's default album cover when the track has no image.
 func getCoverUrl(song structs.Song) string {
 	picUrl := song.PicUrl
 	if picUrl == "" {
-		return ""
+		if song.DjRadioEpisodeId != 0 && song.DjRadio.PicUrl != "" {
+			picUrl = song.DjRadio.PicUrl
+		} else {
+			picUrl = kitty.DefaultCoverURL
+		}
 	}
 	// Add resize parameter for better performance (request smaller image)
 	return app.AddResizeParamForPicUrl(picUrl, 512)

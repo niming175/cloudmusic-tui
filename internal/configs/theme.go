@@ -42,6 +42,12 @@ type ThemeConfig struct {
 	CenterEverything bool `koanf:"centerEverything"`
 	// 主界面是否默认隐藏上方歌单列表（进入纯净播放页，可按快捷键切换）
 	HideMenu bool `koanf:"hideMenu"`
+	// 纯净播放页内容区最大宽度（像素，0 表示不限制）
+	ContentMaxWidth int `koanf:"contentMaxWidth"`
+	// 纯净播放页内容区左内边距（像素）
+	ContentPaddingLeft int `koanf:"contentPaddingLeft"`
+	// 纯净播放页内容区右内边距（像素）
+	ContentPaddingRight int `koanf:"contentPaddingRight"`
 	// 是否显示状态栏（面包屑导航路径 + 时间）
 	StatusBar bool `koanf:"statusBar"`
 	// 状态栏位置

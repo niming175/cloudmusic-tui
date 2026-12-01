@@ -152,6 +152,9 @@ renderMode = "smooth"
 show = false
 # 封面图宽度占窗口宽度的比例（取值范围 0.1-0.8，默认 0.3）
 widthRatio = 0.1
+# 封面图最小/最大显示尺寸（像素，按终端单元格像素换算；0 表示不额外限制）
+minSize = 300
+maxSize = 500
 # 封面图圆角半径百分比（取值范围 0-100，默认 8 即 8%，0 则关闭，越大越圆）
 cornerRadius = 8
 # 是否启用旋转封面（需要更高的帧率支持平滑效果）
@@ -251,6 +254,10 @@ maxTitleStartRow = 12
 centerEverything = false
 # 主界面是否默认隐藏上方歌单列表（进入纯净播放页，可按 i 切换回歌单）
 hideMenu = true
+# 纯净播放页内容区最大宽度与左右内边距（像素；contentMaxWidth 为 0 表示不限制）
+contentMaxWidth = 1350
+contentPaddingLeft = 20
+contentPaddingRight = 20
 # 主题颜色
 # 随机
 # primaryColor = "random"

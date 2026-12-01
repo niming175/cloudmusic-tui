@@ -6,7 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/go-musicfox/go-musicfox/internal/configs"
+	"github.com/go-musicfox/go-musicfox/internal/structs"
 	"github.com/go-musicfox/go-musicfox/internal/ui/kitty"
 )
 
@@ -183,6 +186,73 @@ func TestOverlayGridCoverPreservesLineCountAndWidth(t *testing.T) {
 	}
 	if !strings.Contains(out, string(kitty.PlaceholderRune)) {
 		t.Fatalf("expected Kitty placeholder rune in overlaid output")
+	}
+}
+
+func TestOverlayGridCoverDrawsBorderWhenSpaceAllows(t *testing.T) {
+	base := strings.Repeat("\n", 5)
+	cover := GridCover{
+		StartCol: 2,
+		Cols:     4,
+		Rows:     2,
+		RowsText: []string{"AAAA", "BBBB"},
+	}
+	out := overlayGridCover(base, cover, 1, 5, 20)
+	plain := ansi.Strip(out)
+	lines := strings.Split(plain, "\n")
+	if len(lines) != strings.Count(base, "\n")+1 {
+		t.Fatalf("line count changed: got %d, want %d", len(lines), strings.Count(base, "\n")+1)
+	}
+	for _, want := range []string{"╭────╮", "│AAAA│", "│BBBB│", "╰────╯"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected border segment %q in output:\n%s", want, plain)
+		}
+	}
+}
+
+func TestGetCoverUrlFallsBackToDefaultNeteaseCover(t *testing.T) {
+	if got := getCoverUrl(structs.Song{Id: 1, Name: "无封面"}); !strings.HasPrefix(got, kitty.DefaultCoverURL) {
+		t.Fatalf("getCoverUrl empty pic = %q, want prefix %q", got, kitty.DefaultCoverURL)
+	}
+
+	djSong := structs.Song{
+		Id:               2,
+		Name:             "电台节目",
+		DjRadioEpisodeId: 99,
+		DjRadio:          structs.DjRadio{PicUrl: "https://example.com/dj.jpg"},
+	}
+	if got := getCoverUrl(djSong); !strings.HasPrefix(got, "https://example.com/dj.jpg") {
+		t.Fatalf("getCoverUrl dj song = %q, want dj cover", got)
+	}
+}
+
+func TestDimensionsForSpaceRespectsPixelMinMaxAndMaxCols(t *testing.T) {
+	_, netease := newFormPageTestApp(t)
+	r := &CoverRenderer{
+		netease: netease,
+		picker:  kitty.Picker{FontSize: kitty.FontSize{Width: 10, Height: 20}},
+	}
+
+	// Default windowWidth=80, widthRatio=0.1 -> raw 8 cols, raised to MinSize=300px (30 cols x 15 rows).
+	configs.AppConfig.Main.Lyric.Cover.WidthRatio = 0.1
+	configs.AppConfig.Main.Lyric.Cover.MinSize = 300
+	configs.AppConfig.Main.Lyric.Cover.MaxSize = 500
+	cols, rows := r.dimensionsForSpaceWithMaxCols(30, 60)
+	if cols != 30 || rows != 15 {
+		t.Fatalf("min px clamp got %dx%d, want 30x15", cols, rows)
+	}
+
+	// widthRatio=0.8 on 80 cols -> raw 64 cols, capped by MaxSize=500px (50 cols x 25 rows).
+	configs.AppConfig.Main.Lyric.Cover.WidthRatio = 0.8
+	cols, rows = r.dimensionsForSpaceWithMaxCols(40, 60)
+	if cols != 50 || rows != 25 {
+		t.Fatalf("max px clamp got %dx%d, want 50x25", cols, rows)
+	}
+
+	// Vertical space tighter than rows (12 < 25): preserves aspect ratio inside spaceHeight & maxCols.
+	cols, rows = r.dimensionsForSpaceWithMaxCols(12, 30)
+	if cols != 24 || rows != 12 {
+		t.Fatalf("tight space clamp got %dx%d, want 24x12", cols, rows)
 	}
 }
 

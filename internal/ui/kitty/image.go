@@ -1,6 +1,7 @@
 package kitty
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"image"
@@ -12,13 +13,17 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
+	"github.com/go-musicfox/go-musicfox/utils/filex"
 )
 
 const (
+	// DefaultCoverURL is NetEase Cloud Music's default album cover placeholder.
+	DefaultCoverURL = "https://p1.music.126.net/VnZiScyynLG7atLIZ2YPkw==/18686200023602583.jpg"
 	// DefaultCacheSize is the default number of images to cache
 	DefaultCacheSize = 10
 	// DefaultHTTPTimeout is the default timeout for HTTP requests
@@ -253,6 +258,19 @@ func (c *ImageCache) touch(key string) {
 
 // fetchImage downloads an image from the given URL.
 func (c *ImageCache) fetchImage(ctx context.Context, url string) (image.Image, error) {
+	img, err := c.fetchRemoteImage(ctx, url)
+	if err == nil {
+		return img, nil
+	}
+	if strings.HasPrefix(url, DefaultCoverURL) {
+		if fallback, fbErr := decodeEmbeddedFallbackCover(); fbErr == nil {
+			return fallback, nil
+		}
+	}
+	return nil, err
+}
+
+func (c *ImageCache) fetchRemoteImage(ctx context.Context, url string) (image.Image, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
@@ -276,6 +294,18 @@ func (c *ImageCache) fetchImage(ctx context.Context, url string) (image.Image, e
 		return nil, fmt.Errorf("failed to decode image: %w", err)
 	}
 
+	return img, nil
+}
+
+func decodeEmbeddedFallbackCover() (image.Image, error) {
+	data, err := filex.ReadFileFromEmbed("embed/logo.png")
+	if err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
 	return img, nil
 }
 

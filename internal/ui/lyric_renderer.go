@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/model"
 	"github.com/anhoder/foxful-cli/style"
 	"github.com/anhoder/foxful-cli/util"
@@ -250,7 +251,7 @@ func (r *LyricRenderer) View(a *model.App, main *model.Main) (view string, lines
 				blank := strings.Repeat("\n", fillingLines)
 				if hasCover {
 					usableRows := fillingLines + 1
-					localCoverRow := max(0, (usableRows-gridCover.Rows)/2)
+					localCoverRow := framedCoverRow((usableRows-gridCover.Rows)/2, gridCover.Rows, usableRows)
 					blank = overlayGridCover(blank, gridCover, localCoverRow, usableRows, r.netease.WindowWidth())
 				}
 				return blank, fillingLines + 1
@@ -340,7 +341,7 @@ func (r *LyricRenderer) View(a *model.App, main *model.Main) (view string, lines
 	viewResult := lyricBuilder.String()
 	if hasCover {
 		usableRows := max(0, topPadding) + r.lyricLines + max(0, bottomPad)
-		localCoverRow := max(0, topPadding) + r.lyricLines - gridCover.Rows/2 - 1
+		localCoverRow := framedCoverRow(max(0, topPadding)+r.lyricLines-gridCover.Rows/2-1, gridCover.Rows, usableRows)
 		viewResult = overlayGridCover(viewResult, gridCover, localCoverRow, usableRows, r.netease.WindowWidth())
 	}
 	linesResult := strings.Count(viewResult, "\n")
@@ -673,6 +674,28 @@ func (r *LyricRenderer) GetLyricPosition() (startRow int, lineCount int) {
 	return r.lyricStartRow, r.lyricLines
 }
 
+func framedCoverRow(desired, coverRows, usableRows int) int {
+	if usableRows >= coverRows+2 {
+		return min(max(1, desired), usableRows-coverRows-1)
+	}
+	return max(0, desired)
+}
+
+func coverBorderColor() color.Color {
+	styleSet := style.CurrentStyleSet()
+	if fg := styleSet.Popup.ContextMenuFrame.GetBorderTopForeground(); fg != nil {
+		if _, noColor := fg.(lipgloss.NoColor); !noColor {
+			return fg
+		}
+	}
+	if fg := styleSet.Border.GetBorderTopForeground(); fg != nil {
+		if _, noColor := fg.(lipgloss.NoColor); !noColor {
+			return fg
+		}
+	}
+	return lyricInactiveColor()
+}
+
 func overlayGridCover(viewResult string, cover GridCover, localCoverRow, usableRows, windowWidth int) string {
 	if len(cover.RowsText) == 0 || cover.Cols <= 0 || usableRows <= 0 {
 		return viewResult
@@ -687,13 +710,35 @@ func overlayGridCover(viewResult string, cover GridCover, localCoverRow, usableR
 	if maxStart := max(0, usableRows-len(cover.RowsText)); localCoverRow > maxStart {
 		localCoverRow = maxStart
 	}
+	canFrame := localCoverRow >= 1 &&
+		localCoverRow+len(cover.RowsText) < usableRows &&
+		cover.StartCol >= 1 &&
+		(windowWidth <= 0 || cover.StartCol+cover.Cols+1 <= windowWidth)
+	if !canFrame {
+		for y, coverRow := range cover.RowsText {
+			idx := localCoverRow + y
+			if idx < 0 || idx >= usableRows {
+				continue
+			}
+			lines[idx] = overlayCoverRowOnLine(lines[idx], cover.StartCol, cover.Cols, coverRow, windowWidth)
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	borderFg := coverBorderColor()
+	frameCol0 := cover.StartCol - 1
+	frameWidth := cover.Cols + 2
+	horiz := strings.Repeat("─", cover.Cols)
+	topBorder := styleLyricText("╭"+horiz+"╮", borderFg)
+	bottomBorder := styleLyricText("╰"+horiz+"╯", borderFg)
+	vertBorder := styleLyricText("│", borderFg)
+
+	lines[localCoverRow-1] = overlayCoverRowOnLine(lines[localCoverRow-1], frameCol0, frameWidth, topBorder, windowWidth)
 	for y, coverRow := range cover.RowsText {
 		idx := localCoverRow + y
-		if idx < 0 || idx >= usableRows {
-			continue
-		}
-		lines[idx] = overlayCoverRowOnLine(lines[idx], cover.StartCol, cover.Cols, coverRow, windowWidth)
+		lines[idx] = overlayCoverRowOnLine(lines[idx], frameCol0, frameWidth, vertBorder+coverRow+vertBorder, windowWidth)
 	}
+	lines[localCoverRow+len(cover.RowsText)] = overlayCoverRowOnLine(lines[localCoverRow+len(cover.RowsText)], frameCol0, frameWidth, bottomBorder, windowWidth)
 	return strings.Join(lines, "\n")
 }
 

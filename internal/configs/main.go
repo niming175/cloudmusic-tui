@@ -99,14 +99,14 @@ type VisualizerConfig struct {
 	DotEmptyBlock string `koanf:"dotEmptyBlock"` // block mode: empty cell (default space)
 
 	// --- oscilloscope style (time-domain waveform) ---
-	OscilloscopeMode       string `koanf:"oscilloscopeMode"`       // "braille" (default) or "block"
-	OscilloscopeScatter    bool   `koanf:"oscilloscopeScatter"`    // scatter dots vs connected line
+	OscilloscopeMode       string `koanf:"oscilloscopeMode"`    // "braille" (default) or "block"
+	OscilloscopeScatter    bool   `koanf:"oscilloscopeScatter"` // scatter dots vs connected line
 	OscilloscopeFullBlock  string `koanf:"oscilloscopeFullBlock"`
 	OscilloscopeHalfBlock  string `koanf:"oscilloscopeHalfBlock"`
 	OscilloscopeEmptyBlock string `koanf:"oscilloscopeEmptyBlock"`
 
 	// --- vectorscope style (Lissajous L×R scatter) ---
-	VectorscopeMode       string `koanf:"vectorscopeMode"`       // "braille" (default) or "block"
+	VectorscopeMode       string `koanf:"vectorscopeMode"` // "braille" (default) or "block"
 	VectorscopeFullBlock  string `koanf:"vectorscopeFullBlock"`
 	VectorscopeHalfBlock  string `koanf:"vectorscopeHalfBlock"`
 	VectorscopeEmptyBlock string `koanf:"vectorscopeEmptyBlock"`
@@ -115,8 +115,8 @@ type VisualizerConfig struct {
 	SpectrogramSpeed int `koanf:"spectrogramSpeed"` // scrolling speed (1=slow, 10=fast, default 4)
 
 	// --- spectrum-wide settings (line, dot styles) ---
-	SpectrumAverage  int  `koanf:"spectrumAverage"`  // FFT frame averaging count (1 = off, higher = smoother)
-	SpectrumLogScale bool `koanf:"spectrumLogScale"` // use dB (true) or linear amplitude (false) for Y axis
+	SpectrumAverage   int  `koanf:"spectrumAverage"`   // FFT frame averaging count (1 = off, higher = smoother)
+	SpectrumLogScale  bool `koanf:"spectrumLogScale"`  // use dB (true) or linear amplitude (false) for Y axis
 	SpectrumPhaseDiff bool `koanf:"spectrumPhaseDiff"` // overlay channel phase correlation
 
 	// --- cava-inspired smoothing (applied after spring/EMA, affects bar/mirror_bar) ---
@@ -191,8 +191,6 @@ func (c VisualizerConfig) IsSpectrogram() bool {
 	return c.Style == "spectrogram"
 }
 
-
-
 // LyricConfig 歌词显示相关设置
 type LyricConfig struct {
 	// 显示歌词
@@ -257,16 +255,16 @@ type DesktopLyricsConfig struct {
 	MaxWindowWidth float64 `koanf:"maxWindowWidth"`
 
 	// 桌面歌词频谱可视化
-	SpectrumEnabled    bool    `koanf:"spectrumEnabled"`    // 启用频谱
-	SpectrumHeight     float64 `koanf:"spectrumHeight"`     // 频谱区域高度（像素）
-	SpectrumBarCount   int     `koanf:"spectrumBarCount"`   // 频段数量（≤64）
-	SpectrumBarGap     float64 `koanf:"spectrumBarGap"`     // 频段间距（像素）
-	SpectrumFPS        int     `koanf:"spectrumFPS"`        // 刷新帧率
-	SpectrumOpacity    float64 `koanf:"spectrumOpacity"`    // 频谱整体透明度
-	SpectrumStyle      string  `koanf:"spectrumStyle"`      // 样式："bar"(默认) / "mirror"
-	SpectrumColorLow   string  `koanf:"spectrumColorLow"`   // 低频颜色（hex）
-	SpectrumColorMid   string  `koanf:"spectrumColorMid"`   // 中频颜色（hex）
-	SpectrumColorHigh  string  `koanf:"spectrumColorHigh"`  // 高频颜色（hex）
+	SpectrumEnabled   bool    `koanf:"spectrumEnabled"`   // 启用频谱
+	SpectrumHeight    float64 `koanf:"spectrumHeight"`    // 频谱区域高度（像素）
+	SpectrumBarCount  int     `koanf:"spectrumBarCount"`  // 频段数量（≤64）
+	SpectrumBarGap    float64 `koanf:"spectrumBarGap"`    // 频段间距（像素）
+	SpectrumFPS       int     `koanf:"spectrumFPS"`       // 刷新帧率
+	SpectrumOpacity   float64 `koanf:"spectrumOpacity"`   // 频谱整体透明度
+	SpectrumStyle     string  `koanf:"spectrumStyle"`     // 样式："bar"(默认) / "mirror"
+	SpectrumColorLow  string  `koanf:"spectrumColorLow"`  // 低频颜色（hex）
+	SpectrumColorMid  string  `koanf:"spectrumColorMid"`  // 中频颜色（hex）
+	SpectrumColorHigh string  `koanf:"spectrumColorHigh"` // 高频颜色（hex）
 }
 
 // CoverConfig 封面图显示设置
@@ -275,6 +273,10 @@ type CoverConfig struct {
 	Show bool `koanf:"show"`
 	// 封面图宽度占窗口宽度的比例（取值范围 0.1-0.8）
 	WidthRatio float64 `koanf:"widthRatio"`
+	// 封面图最小尺寸（像素，基于终端单元格像素换算；0 表示不限制下限）
+	MinSize int `koanf:"minSize"`
+	// 封面图最大尺寸（像素，基于终端单元格像素换算；0 表示不限制上限）
+	MaxSize int `koanf:"maxSize"`
 	// 封面图圆角半径百分比（取值范围 0-100，默认 8 即 8%）
 	CornerRadius int `koanf:"cornerRadius"`
 	// 是否启用旋转
