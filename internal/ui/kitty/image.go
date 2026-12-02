@@ -23,7 +23,7 @@ import (
 
 const (
 	// DefaultCoverURL is NetEase Cloud Music's default album cover placeholder.
-	DefaultCoverURL = "https://p1.music.126.net/VnZiScyynLG7atLIZ2YPkw==/18686200023602583.jpg"
+	DefaultCoverURL = "https://p1.music.126.net/6y-UleORITEDbvrOLV0Q8A==/5639395138885805.jpg"
 	// DefaultCacheSize is the default number of images to cache
 	DefaultCacheSize = 10
 	// DefaultHTTPTimeout is the default timeout for HTTP requests

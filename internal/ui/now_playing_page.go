@@ -29,11 +29,24 @@ type NowPlayingPage struct {
 	netease        *Netease
 	bigTitleKey    string
 	bigTitleStyled []string
+	commentPanel   *commentPanel
+
+	loadMoreHovered bool
+	loadMoreBox     commentLoadMoreBox
 }
 
 // NewNowPlayingPage creates a new NowPlayingPage bound to netease.
 func NewNowPlayingPage(netease *Netease) *NowPlayingPage {
-	return &NowPlayingPage{netease: netease}
+	return &NowPlayingPage{
+		netease:      netease,
+		commentPanel: newCommentPanel(netease),
+	}
+}
+
+func (p *NowPlayingPage) clearAvatars() {
+	if p != nil && p.netease != nil && p.netease.coverRenderer != nil {
+		p.netease.coverRenderer.ClearAvatarGrid()
+	}
 }
 
 func (p *NowPlayingPage) IgnoreQuitKeyMsg(_ tea.KeyMsg) bool {
@@ -70,9 +83,35 @@ func (p *NowPlayingPage) Update(msg tea.Msg, a *model.App) (model.Page, tea.Cmd)
 			if op, ok := p.netease.eventHandler.keyToOperateMap[m.String()]; ok {
 				switch op {
 				case keybindings.OpGoBack, keybindings.OpToggleNowPlaying:
+					p.clearAvatars()
 					return main, a.RerenderCmd(true)
 				case keybindings.OpPlayOrToggle, keybindings.OpToggle:
 					p.toggleCurrentPlayback()
+					return p, nil
+				case keybindings.OpMoveUp:
+					if p.commentPanel != nil && p.commentPanel.scrollBy(-1) {
+						return p, a.RerenderCmd(false)
+					}
+					return p, nil
+				case keybindings.OpMoveDown:
+					if p.commentPanel != nil && p.commentPanel.scrollBy(1) {
+						return p, a.RerenderCmd(false)
+					}
+					return p, nil
+				case keybindings.OpPageUp:
+					if p.commentPanel != nil && p.commentPanel.scrollPage(-1) {
+						return p, a.RerenderCmd(false)
+					}
+					return p, nil
+				case keybindings.OpPageDown:
+					if p.commentPanel != nil && p.commentPanel.scrollPage(1) {
+						return p, a.RerenderCmd(false)
+					}
+					return p, nil
+				case keybindings.OpEnter:
+					if p.commentPanel != nil && p.commentPanel.canLoadMoreAtBottom() && p.commentPanel.loadMore() {
+						return p, a.RerenderCmd(false)
+					}
 					return p, nil
 				case keybindings.OpCurPlaylist,
 					keybindings.OpAlbumOfPlayingSong,
@@ -81,6 +120,7 @@ func (p *NowPlayingPage) Update(msg tea.Msg, a *model.App) (model.Page, tea.Cmd)
 					keybindings.OpAddPlayingToUserPlaylist,
 					keybindings.OpRemovePlayingFromUserPlaylist:
 					_, newPage, cmd := p.netease.eventHandler.handle(op)
+					p.clearAvatars()
 					if newPage != nil {
 						return newPage, cmd
 					}
@@ -94,9 +134,65 @@ func (p *NowPlayingPage) Update(msg tea.Msg, a *model.App) (model.Page, tea.Cmd)
 				}
 			}
 		}
+		if p.commentPanel != nil {
+			switch m.String() {
+			case "up":
+				if p.commentPanel.scrollBy(-1) {
+					return p, a.RerenderCmd(false)
+				}
+			case "down":
+				if p.commentPanel.scrollBy(1) {
+					return p, a.RerenderCmd(false)
+				}
+			case "pgup":
+				if p.commentPanel.scrollPage(-1) {
+					return p, a.RerenderCmd(false)
+				}
+			case "pgdown":
+				if p.commentPanel.scrollPage(1) {
+					return p, a.RerenderCmd(false)
+				}
+			case "enter":
+				if p.commentPanel.canLoadMoreAtBottom() && p.commentPanel.loadMore() {
+					return p, a.RerenderCmd(false)
+				}
+			}
+		}
 		return p, nil
 
 	case tea.MouseMsg:
+		mouse := m.Mouse()
+		switch m.(type) {
+		case tea.MouseWheelMsg:
+			if p.commentPanel != nil {
+				switch mouse.Button {
+				case tea.MouseWheelUp:
+					if p.commentPanel.scrollBy(-3) {
+						return p, a.RerenderCmd(false)
+					}
+					return p, nil
+				case tea.MouseWheelDown:
+					if p.commentPanel.scrollBy(3) {
+						return p, a.RerenderCmd(false)
+					}
+					return p, nil
+				}
+			}
+			return p, nil
+		case tea.MouseClickMsg:
+			if mouse.Button == tea.MouseLeft && p.loadMoreBox.hit(mouse.X, mouse.Y) && p.commentPanel != nil {
+				if p.commentPanel.loadMore() {
+					return p, a.RerenderCmd(false)
+				}
+				return p, nil
+			}
+		case tea.MouseMotionMsg:
+			hovered := p.loadMoreBox.hit(mouse.X, mouse.Y)
+			if hovered != p.loadMoreHovered {
+				p.loadMoreHovered = hovered
+				return p, a.RerenderCmd(false)
+			}
+		}
 		if p.netease.eventHandler != nil {
 			_, newPage, cmd := p.netease.eventHandler.MouseMsgHandle(m, a)
 			if newPage != nil && newPage != main {
@@ -139,16 +235,11 @@ func (p *NowPlayingPage) View(a *model.App) string {
 	}
 
 	var sections []string
-	var topStatusH, bottomStatusH int
+	var bottomStatusH int
 	var bottomStatusView string
 
 	if sb := main.StatusBar(); sb != nil {
-		switch main.StatusBarPosition() {
-		case model.StatusBarTop:
-			topView := sb.View(a, main)
-			topStatusH = lipgloss.Height(topView)
-			sections = append(sections, topView)
-		case model.StatusBarBottom:
+		if main.StatusBarPosition() == model.StatusBarBottom {
 			bottomStatusView = sb.View(a, main)
 			bottomStatusH = lipgloss.Height(bottomStatusView)
 		}
@@ -165,7 +256,7 @@ func (p *NowPlayingPage) View(a *model.App) string {
 	bottomPlaybarH := lipgloss.Height(bottomPlaybar)
 
 	targetBodyH := h - bottomStatusH
-	middleH := max(1, targetBodyH-topStatusH-bottomPlaybarH)
+	middleH := max(1, targetBodyH-bottomPlaybarH)
 
 	middleView := p.renderMiddleSection(a, main, w, middleH)
 	sections = append(sections, middleView, bottomPlaybar)
@@ -212,16 +303,39 @@ func (p *NowPlayingPage) contentContainerBounds(w int) (padLeftCols, padRightCol
 	return padLeftCols, padRightCols, containerW
 }
 
+func (p *NowPlayingPage) contentTopMarginRows() int {
+	cellH := 20
+	if p.netease != nil && p.netease.coverRenderer != nil {
+		_, cellH = p.netease.coverRenderer.cellPixelSize()
+	}
+	padTopPx := 20
+	if configs.AppConfig != nil {
+		padTopPx = configs.AppConfig.Theme.ContentPaddingTop
+	}
+	if padTopPx <= 0 {
+		return 0
+	}
+	return max(1, (padTopPx+cellH/2)/cellH)
+}
+
 func (p *NowPlayingPage) renderMiddleSection(a *model.App, _ *model.Main, w, h int) string {
-	const coverGap = 4 // right frame border + 3 spaces before metadata/lyrics
+	const (
+		coverGap          = 3 // 3 spaces between cover and metadata/lyrics
+		minCommentReserve = 4 // 至少为下方评论区预留空间（间隔 + 评论面板）
+	)
+	topMarginRows := p.contentTopMarginRows()
 	padLeftCols, padRightCols, containerW := p.contentContainerBounds(w)
-	coverBaseCol0 := padLeftCols + 1
+	coverBaseCol0 := padLeftCols
 
 	var coverCols, coverRows int
 	if p.netease.coverRenderer != nil && p.netease.coverRenderer.IsEnabled() {
 		maxCoverCols := containerW - coverBaseCol0 - coverGap - MinLyricWidth - padRightCols
-		if maxCoverCols > 0 {
-			coverCols, coverRows = p.netease.coverRenderer.dimensionsForSpaceWithMaxCols(max(1, h-2), maxCoverCols)
+		coverSpaceH := max(1, h-topMarginRows)
+		if h >= 22 {
+			coverSpaceH = max(MinSpaceHeight, h-topMarginRows-minCommentReserve)
+		}
+		if maxCoverCols > 0 && coverSpaceH >= MinSpaceHeight {
+			coverCols, coverRows = p.netease.coverRenderer.dimensionsForSpaceWithMaxCols(coverSpaceH, maxCoverCols)
 		}
 	}
 
@@ -234,9 +348,13 @@ func (p *NowPlayingPage) renderMiddleSection(a *model.App, _ *model.Main, w, h i
 	}
 	rightWidth := max(MinLyricWidth, containerW-rightCol0-padRightCols)
 
-	rightLines := p.buildRightBlockLines(rightWidth, h)
+	maxRightH := max(1, h-topMarginRows)
+	if h >= 22 {
+		maxRightH = max(14, h-topMarginRows-minCommentReserve)
+	}
+	rightLines := p.buildRightBlockLines(rightWidth, maxRightH)
 	rows := make([]string, h)
-	rightTop := max(0, (h-len(rightLines))/2)
+	rightTop := min(topMarginRows, max(0, h-1))
 	for i, line := range rightLines {
 		rowIdx := rightTop + i
 		if rowIdx < 0 || rowIdx >= h {
@@ -248,14 +366,56 @@ func (p *NowPlayingPage) renderMiddleSection(a *model.App, _ *model.Main, w, h i
 		rows[rowIdx] = strings.Repeat(" ", rightCol0) + line
 	}
 
+	topSectionBottom := rightTop + len(rightLines)
+	if coverCols > 0 && coverRows > 0 {
+		coverBoxBottom := rightTop + coverRows
+		if coverBoxBottom > topSectionBottom {
+			topSectionBottom = coverBoxBottom
+		}
+	}
+
+	p.loadMoreBox = commentLoadMoreBox{}
+	if p.commentPanel != nil && p.netease != nil && p.netease.player != nil {
+		commentTop := topSectionBottom + 1
+		if availRows := h - commentTop; availRows >= commentAvatarRows {
+			commentLines, box := p.commentPanel.renderLines(a, p.netease.player.CurSong(), padLeftCols, containerW-padLeftCols-padRightCols, availRows, p.loadMoreHovered)
+			if box.visible {
+				box.y += commentTop
+				p.loadMoreBox = box
+			}
+			for i, line := range commentLines {
+				rowIdx := commentTop + i
+				if rowIdx >= 0 && rowIdx < h && line != "" {
+					rows[rowIdx] = line
+				}
+			}
+		}
+	}
+
 	middle := strings.Join(rows, "\n")
 	if coverCols > 0 && coverRows > 0 && p.netease.coverRenderer != nil {
+		coverTop := min(topMarginRows, max(0, h-coverRows))
 		if gridCover, ok := p.netease.coverRenderer.PrepareGridCoverWithBounds(a, coverCol0, coverCols, coverRows); ok {
-			coverTop := max(0, (h-coverRows)/2)
 			middle = overlayGridCover(middle, gridCover, coverTop, h, w)
+		} else {
+			middle = overlayGridCover(middle, buildCoverPlaceholder(coverCol0, coverCols, coverRows), coverTop, h, w)
 		}
 	}
 	return middle
+}
+
+func buildCoverPlaceholder(coverCol0, cols, rows int) GridCover {
+	rowText := lipgloss.NewStyle().Background(lipgloss.Color("#D8D8D8")).Render(strings.Repeat(" ", cols))
+	gridRows := make([]string, rows)
+	for i := range gridRows {
+		gridRows[i] = rowText
+	}
+	return GridCover{
+		StartCol: coverCol0,
+		Cols:     cols,
+		Rows:     rows,
+		RowsText: gridRows,
+	}
 }
 
 func (p *NowPlayingPage) buildRightBlockLines(maxWidth, maxHeight int) []string {
@@ -285,7 +445,7 @@ func (p *NowPlayingPage) buildRightBlockLines(maxWidth, maxHeight int) []string 
 	}
 
 	alias := strings.TrimSpace(song.Alias)
-	reservedMetaRows := 2 // blank separator after title + album/artist/source line
+	reservedMetaRows := 1 // album/artist/source line
 	if alias != "" {
 		reservedMetaRows++
 	}
@@ -295,12 +455,11 @@ func (p *NowPlayingPage) buildRightBlockLines(maxWidth, maxHeight int) []string 
 	maxTitleRows := max(1, maxHeight-reservedMetaRows-len(lyricLines))
 
 	var lines []string
-	if maxHeight >= 14 && maxWidth >= 24 {
+	if maxHeight >= 12 && maxWidth >= 24 {
 		lines = append(lines, p.renderTitleLines(song.Name, maxWidth, maxTitleRows, titleStyle)...)
 	} else {
 		lines = append(lines, titleStyle.Render(runewidth.Truncate(song.Name, maxWidth, "...")))
 	}
-	lines = append(lines, "")
 	if alias != "" {
 		lines = append(lines, metaStyle.Render(runewidth.Truncate(alias, maxWidth, "...")))
 	}

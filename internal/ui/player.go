@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"strconv"
 	"sync"
@@ -21,10 +20,8 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/storage"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
 	"github.com/go-musicfox/go-musicfox/internal/types"
-	"github.com/go-musicfox/go-musicfox/utils/app"
 	"github.com/go-musicfox/go-musicfox/utils/errorx"
 	"github.com/go-musicfox/go-musicfox/utils/netease"
-	"github.com/go-musicfox/go-musicfox/utils/notify"
 	_struct "github.com/go-musicfox/go-musicfox/utils/struct"
 )
 
@@ -352,14 +349,6 @@ func (p *Player) PlaySong(song structs.Song, direction PlayDirection) {
 
 	// 上报开始播放
 	p.reporter.ReportStart(song)
-
-	go notify.Notify(notify.NotifyContent{
-		Title:   "正在播放: " + song.Name,
-		Text:    fmt.Sprintf("%s - %s", song.ArtistName(), song.Album.Name),
-		Icon:    app.AddResizeParamForPicUrl(song.PicUrl, 60),
-		Url:     netease.WebUrlOfSong(song.Id),
-		GroupId: types.GroupID,
-	})
 
 	p.playErrCount = 0
 }

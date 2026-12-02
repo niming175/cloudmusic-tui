@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"io"
 	"runtime"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/anhoder/foxful-cli/model"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
@@ -25,6 +27,8 @@ type nowPlayingFakeBackend struct {
 	state       types.State
 	pausedCount int
 	resumeCount int
+	upVolCount  int
+	dnVolCount  int
 }
 
 func (f *nowPlayingFakeBackend) Play(player.URLMusic)           {}
@@ -41,8 +45,8 @@ func (f *nowPlayingFakeBackend) State() types.State             { return f.state
 func (f *nowPlayingFakeBackend) StateChan() <-chan types.State  { return nil }
 func (f *nowPlayingFakeBackend) Volume() int                    { return 90 }
 func (f *nowPlayingFakeBackend) SetVolume(int)                  {}
-func (f *nowPlayingFakeBackend) UpVolume()                      {}
-func (f *nowPlayingFakeBackend) DownVolume()                    {}
+func (f *nowPlayingFakeBackend) UpVolume()                      { f.upVolCount++ }
+func (f *nowPlayingFakeBackend) DownVolume()                    { f.dnVolCount++ }
 func (f *nowPlayingFakeBackend) Close()                         {}
 
 type nowPlayingTestLyricFetcher struct{}
@@ -88,9 +92,13 @@ func newNowPlayingTestContext(t *testing.T, song structs.Song, source string, ba
 		},
 	}
 	netease.nowPlayingPage = NewNowPlayingPage(netease)
+	netease.nowPlayingPage.commentPanel.fetchPageFn = func(int64, int, int64) (structs.CommentPage, error) {
+		return structs.CommentPage{}, nil
+	}
 
 	configs.AppConfig.Main.Lyric.Lines = 5
 	configs.AppConfig.Theme.ContentMaxWidth = 1350
+	configs.AppConfig.Theme.ContentPaddingTop = 20
 	configs.AppConfig.Theme.ContentPaddingLeft = 20
 	configs.AppConfig.Theme.ContentPaddingRight = 20
 	_, _ = app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
@@ -234,10 +242,8 @@ func TestNowPlayingPageRendersDefaultCoverWithBorderWhenSongHasNoPic(t *testing.
 	}
 
 	plain := ansi.Strip(page.View(netease.App))
-	for _, want := range []string{"╭" + strings.Repeat("─", cols) + "╮", "╰" + strings.Repeat("─", cols) + "╯", "▀", "│"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("NowPlayingPage.View missing framed default cover token %q\ngot:\n%s", want, plain)
-		}
+	if !strings.Contains(plain, "▀") && !strings.Contains(plain, "▄") {
+		t.Fatalf("NowPlayingPage.View missing default halfblock cover\ngot:\n%s", plain)
 	}
 }
 
@@ -287,7 +293,7 @@ func TestNowPlayingPageLeftAlignedLayoutAllocatesRemainingWidthToLyrics(t *testi
 	netease.coverRenderer = cr
 	_, _ = netease.Update(tea.WindowSizeMsg{Width: 150, Height: 35})
 
-	cols, rows := cr.dimensionsForSpaceWithMaxCols(25, 150-3-4-MinLyricWidth-2)
+	cols, rows := cr.dimensionsForSpaceWithMaxCols(25, 150-2-3-MinLyricWidth-2)
 	if cols != 30 || rows != 15 {
 		t.Fatalf("cover dims got %dx%d, want 30x15", cols, rows)
 	}
@@ -301,19 +307,23 @@ func TestNowPlayingPageLeftAlignedLayoutAllocatesRemainingWidthToLyrics(t *testi
 	if !strings.Contains(plain, longLyric) {
 		t.Fatalf("expected full long lyric to use remaining width, got:\n%s", plain)
 	}
-	topBorder := "╭" + strings.Repeat("─", cols) + "╮"
-	foundLeftAligned := false
-	for _, line := range strings.Split(plain, "\n") {
-		if idx := strings.Index(line, topBorder); idx >= 0 {
+	gridCover, ok := cr.PrepareGridCoverWithBounds(netease.App, 2, cols, rows)
+	if !ok || len(gridCover.RowsText) == 0 {
+		t.Fatalf("expected prepared gridCover, got ok=%v", ok)
+	}
+	firstCoverRowPlain := ansi.Strip(gridCover.RowsText[0])
+	coverTopLineIdx := -1
+	for i, line := range strings.Split(plain, "\n") {
+		if idx := strings.Index(line, firstCoverRowPlain); idx >= 0 {
+			coverTopLineIdx = i
 			if idx != 2 {
-				t.Fatalf("left-aligned top border byte offset = %d, want 2 (line=%q)", idx, line)
+				t.Fatalf("left-aligned cover offset = %d, want 2 (line=%q)", idx, line)
 			}
-			foundLeftAligned = true
 			break
 		}
 	}
-	if !foundLeftAligned {
-		t.Fatalf("top border %q not found in view:\n%s", topBorder, plain)
+	if coverTopLineIdx < 0 {
+		t.Fatalf("halfblock cover first row not found in view:\n%s", plain)
 	}
 }
 
@@ -337,19 +347,20 @@ func TestBitmapToBrailleLinesAndBigTitleRendering(t *testing.T) {
 	}
 
 	if runtime.GOOS == "darwin" {
-		wide := page.renderTitleLines("挥着翅膀的女孩", 100, 8, lipgloss.NewStyle())
-		if len(wide) < 5 {
-			t.Fatalf("expected taller Braille title on darwin, got %d lines: %q", len(wide), wide)
+		shortTitle := page.renderTitleLines("半壶纱", 100, 8, lipgloss.NewStyle())
+		longTitle := page.renderTitleLines("四郎探母-听他言吓得浑身是汗", 70, 8, lipgloss.NewStyle())
+		if len(shortTitle) < 4 || len(longTitle) != len(shortTitle) {
+			t.Fatalf("expected uniform fixed title height across lengths, short=%d long=%d", len(shortTitle), len(longTitle))
 		}
 		hasBraille := false
-		for _, r := range ansi.Strip(wide[0]) {
+		for _, r := range ansi.Strip(shortTitle[0]) {
 			if r >= 0x2800 && r <= 0x28FF {
 				hasBraille = true
 				break
 			}
 		}
 		if !hasBraille {
-			t.Fatalf("expected Braille characters in macOS big title, got %q", wide)
+			t.Fatalf("expected Braille characters in macOS big title, got %q", shortTitle)
 		}
 	}
 
@@ -361,8 +372,8 @@ func TestBitmapToBrailleLinesAndBigTitleRendering(t *testing.T) {
 			break
 		}
 	}
-	if albumIdx < 2 || blockLines[albumIdx-1] != "" {
-		t.Fatalf("expected a blank separator row immediately above album line (albumIdx=%d): %q", albumIdx, blockLines)
+	if albumIdx < 1 || blockLines[albumIdx-1] == "" {
+		t.Fatalf("expected album line directly beneath title with no blank row (albumIdx=%d): %q", albumIdx, blockLines)
 	}
 }
 
@@ -417,5 +428,282 @@ func TestNowPlayingPageContentMaxWidthAndPadding(t *testing.T) {
 		if runewidthWidth := ansi.StringWidth(trimmed); runewidthWidth > 133 {
 			t.Fatalf("rendered line width = %d exceeds max content inner width 133: %q", runewidthWidth, trimmed)
 		}
+	}
+}
+
+func TestNewCommentsFromJson(t *testing.T) {
+	hotJSON := []byte(`{
+		"code": 200,
+		"more": true,
+		"hotComments": [
+			{"commentId": 101, "content": "经典老歌\n真好听", "time": 1700000000000, "timeStr": "2023-11-14", "likedCount": 12345, "user": {"userId": 7, "nickname": "音乐旅人", "avatarUrl": "https://example.com/a.jpg"}}
+		],
+		"comments": [
+			{"commentId": 101, "content": "重复的热门评论", "timeStr": "2023-11-14", "likedCount": 12345, "user": {"userId": 7, "nickname": "音乐旅人"}},
+			{"commentId": 202, "content": "普通评论", "timeStr": "刚刚", "likedCount": 1, "user": {"userId": 8, "nickname": "路人", "avatarUrl": ""}}
+		]
+	}`)
+	page, err := structs.NewCommentPageFromJson(hotJSON, true)
+	if err != nil || !page.HasMore || len(page.Comments) != 2 || page.Comments[0].CommentId != 101 || page.Comments[1].CommentId != 202 {
+		t.Fatalf("unexpected hotComments+comments page parse: err=%v, page=%+v", err, page)
+	}
+
+	regularOnlyJSON := []byte(`{
+		"code": 200,
+		"more": false,
+		"hotComments": [],
+		"comments": [
+			{"commentId": 202, "content": "普通评论", "timeStr": "刚刚", "likedCount": 3, "user": {"userId": 8, "nickname": "路人", "avatarUrl": ""}}
+		]
+	}`)
+	page, err = structs.NewCommentPageFromJson(regularOnlyJSON, false)
+	if err != nil || page.HasMore || len(page.Comments) != 1 || page.Comments[0].CommentId != 202 {
+		t.Fatalf("unexpected fallback comments parse: err=%v, page=%+v", err, page)
+	}
+}
+
+func TestNowPlayingPageTopAlignedWithCommentPanels(t *testing.T) {
+	song := structs.Song{
+		Id:       555,
+		Name:     "海阔天空",
+		Duration: 5 * time.Minute,
+		Album:    structs.Album{Name: "乐与怒"},
+		Artists:  []structs.Artist{{Name: "Beyond"}},
+	}
+	backend := &nowPlayingFakeBackend{state: types.Playing}
+	netease, page := newNowPlayingTestContext(t, song, "经典怀旧", backend)
+
+	configs.AppConfig.Main.Lyric.Cover.Show = true
+	configs.AppConfig.Main.Lyric.Cover.WidthRatio = 0.2
+	configs.AppConfig.Main.Lyric.Cover.MinSize = 300
+	configs.AppConfig.Main.Lyric.Cover.MaxSize = 500
+	cr := &CoverRenderer{
+		netease:      netease,
+		state:        netease.player,
+		imageCache:   kitty.NewImageCache(4),
+		kittySupport: true,
+		picker: kitty.Picker{
+			FontSize: kitty.FontSize{Width: 10, Height: 20},
+			Protocol: kitty.ProtocolHalfblocks,
+		},
+	}
+	netease.coverRenderer = cr
+
+	loadedOffsets := make(chan int, 2)
+	page.commentPanel.fetchPageFn = func(_ int64, offset int, _ int64) (structs.CommentPage, error) {
+		loadedOffsets <- offset
+		return structs.CommentPage{
+			Comments: []structs.Comment{
+				{
+					CommentId:  3,
+					Content:    "追加的第二页评论内容",
+					TimeStr:    "2024-06-01",
+					LikedCount: 88,
+					User:       structs.User{UserId: 12, Nickname: "新访客"},
+				},
+			},
+			HasMore: false,
+		}, nil
+	}
+
+	page.commentPanel.loadedSongID = song.Id
+	page.commentPanel.hasMore = true
+	page.commentPanel.nextOffset = 30
+	page.commentPanel.comments = []structs.Comment{
+		{
+			CommentId:  1,
+			Content:    strings.Repeat("百听不厌的经典青春回忆旋律", 12),
+			TimeStr:    "2024-05-01",
+			LikedCount: 15800,
+			User:       structs.User{UserId: 10, Nickname: "听歌少年"},
+		},
+		{
+			CommentId:  2,
+			Content:    "第二条短评",
+			TimeStr:    "2024-05-02",
+			LikedCount: 42,
+			User:       structs.User{UserId: 11, Nickname: "晚风"},
+		},
+		{
+			CommentId:  21,
+			Content:    "第三条评论内容用于超出可视高度测试滚动浏览功能",
+			TimeStr:    "2024-05-03",
+			LikedCount: 15,
+			User:       structs.User{UserId: 13, Nickname: "夜雨"},
+		},
+		{
+			CommentId:  22,
+			Content:    "第四条评论内容用于验证翻页到达底部并展示加载更多按钮",
+			TimeStr:    "2024-05-04",
+			LikedCount: 9,
+			User:       structs.User{UserId: 14, Nickname: "晨光"},
+		},
+	}
+
+	middleH := 32
+	coverCols, coverRows := cr.dimensionsForSpaceWithMaxCols(middleH-1-4, 135-2-3-MinLyricWidth-2)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := cr.imageCache.GetImage(ctx, getCoverUrl(song), coverCols, coverRows); err != nil {
+		t.Fatalf("default cover fallback failed: %v", err)
+	}
+
+	_, _ = netease.Update(tea.WindowSizeMsg{Width: 140, Height: 38})
+	middle := page.renderMiddleSection(netease.App, netease.MustMain(), 140, 32)
+	plain := ansi.Strip(middle)
+	lines := strings.Split(plain, "\n")
+	if len(lines) != 32 {
+		t.Fatalf("middle section rows = %d, want 32", len(lines))
+	}
+	if strings.TrimSpace(lines[0]) != "" {
+		t.Fatalf("expected 1 empty top margin row (20px), got row0=%q", lines[0])
+	}
+	trimmedRow1 := strings.TrimSpace(lines[1])
+	if !strings.Contains(trimmedRow1, "▄") && !strings.Contains(trimmedRow1, "▀") {
+		t.Fatalf("expected top-aligned cover first row at row 1, got:\n%s", plain)
+	}
+	if strings.Contains(plain, "╭"+strings.Repeat("─", coverCols)+"╮") {
+		t.Fatalf("did not expect cover frame border:\n%s", plain)
+	}
+
+	foundHeaderPair := false
+	for _, l := range lines {
+		if strings.Contains(l, "听歌少年") && strings.Contains(l, "2024-05-01  ♥ 1.6w") {
+			foundHeaderPair = true
+			break
+		}
+	}
+	if !foundHeaderPair {
+		t.Fatalf("expected username left and time/likes right on same line:\n%s", plain)
+	}
+
+	// Render full page so scroll bounds reflect actual viewport, then scroll down to load more.
+	_ = page.View(netease.App)
+	_, _ = page.Update(tea.KeyPressMsg{Code: tea.KeyDown}, netease.App)
+	if page.commentPanel.scrollOffset != 1 {
+		t.Fatalf("scrollOffset after Down = %d, want 1", page.commentPanel.scrollOffset)
+	}
+	_, _ = page.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, netease.App)
+	if backend.dnVolCount != 0 || backend.upVolCount != 0 {
+		t.Fatalf("mouse wheel unexpectedly adjusted volume: up=%d down=%d", backend.upVolCount, backend.dnVolCount)
+	}
+	_, _ = page.Update(tea.KeyPressMsg{Code: tea.KeyPgDown}, netease.App)
+	_, _ = page.Update(tea.KeyPressMsg{Code: tea.KeyPgDown}, netease.App)
+	_, _ = page.Update(tea.KeyPressMsg{Code: tea.KeyPgDown}, netease.App)
+
+	bottomView := ansi.Strip(page.View(netease.App))
+	if !strings.Contains(bottomView, "[ 加载更多 ]") || !page.loadMoreBox.visible {
+		t.Fatalf("expected load more button visible at bottom (box=%+v):\n%s", page.loadMoreBox, bottomView)
+	}
+	if !strings.Contains(bottomView, strings.Repeat("─", 20)) {
+		t.Fatalf("expected gray divider line between comment panels:\n%s", bottomView)
+	}
+
+	// Click the load more button and verify offset=30 fetch appends comment 3.
+	_, _ = page.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: page.loadMoreBox.colStart + 1, Y: page.loadMoreBox.y}, netease.App)
+	select {
+	case off := <-loadedOffsets:
+		if off != 30 {
+			t.Fatalf("loadMore requested offset = %d, want 30", off)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for loadMore fetch")
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		page.commentPanel.mu.Lock()
+		n := len(page.commentPanel.comments)
+		page.commentPanel.mu.Unlock()
+		if n == 5 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Re-render once with newly appended comment so lastTotalRows updates, then scroll to bottom.
+	_ = page.View(netease.App)
+	_, _ = page.Update(tea.KeyPressMsg{Code: tea.KeyPgDown}, netease.App)
+	finalView := ansi.Strip(page.View(netease.App))
+	if !strings.Contains(finalView, "追加的第二页评论内容") {
+		t.Fatalf("expected appended comment after load more:\n%s", finalView)
+	}
+}
+
+func TestNowPlayingPageShowsGrayWhitePlaceholderWhileCoverLoading(t *testing.T) {
+	song := structs.Song{
+		Id:      777,
+		Name:    "占位测试曲",
+		Artists: []structs.Artist{{Id: 0, Name: "未知歌手"}},
+	}
+	backend := &nowPlayingFakeBackend{state: types.Playing}
+	netease, page := newNowPlayingTestContext(t, song, "我的歌单", backend)
+
+	configs.AppConfig.Main.Lyric.Cover.Show = true
+	configs.AppConfig.Main.Lyric.Cover.MinSize = 320
+	configs.AppConfig.Main.Lyric.Cover.MaxSize = 500
+	netease.coverRenderer = &CoverRenderer{
+		netease:          netease,
+		state:            netease.player,
+		imageCache:       kitty.NewImageCache(4),
+		kittySupport:     true,
+		picker:           kitty.Picker{FontSize: kitty.FontSize{Width: 10, Height: 20}, Protocol: kitty.ProtocolHalfblocks},
+		fetchArtistPicFn: func(int64) string { return "" },
+		resolvingSong:    map[int64]bool{777: true},
+	}
+
+	rawMiddle := page.renderMiddleSection(netease.App, netease.MustMain(), 140, 30)
+	// lipgloss renders Background("#D8D8D8") using truecolor 48;2;216;216;216 (or downgraded 256/16 in no-TTY test profile);
+	// verify cell style on row 2 col 2 has a non-empty background color on formStyledScreen.
+	screen := formStyledScreen(rawMiddle)
+	cell := screen.CellAt(2, 1)
+	if cell == nil || cell.Style.Bg == nil || !colorsEqual(cell.Style.Bg, lipgloss.Color("#D8D8D8")) {
+		t.Fatalf("expected gray-white (#D8D8D8) background placeholder cell at (2, 1), got cell=%+v", cell)
+	}
+}
+
+func TestNowPlayingPageHidesTopStatusBarButMainKeepsIt(t *testing.T) {
+	prevConfig := configs.AppConfig
+	configs.AppConfig = &configs.Config{}
+	t.Cleanup(func() { configs.AppConfig = prevConfig })
+
+	opts := model.DefaultOptions()
+	opts.EnableStartup = false
+	opts.StatusBarPosition = model.StatusBarTop
+	opts.StatusBar = &model.DefaultStatusBar{}
+	opts.MainMenu = &pageLayoutTestMenu{}
+	opts.MainMenuTitle = &model.MenuItem{Title: "网易云音乐"}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	opts.TeaOptions = []tea.ProgramOption{
+		tea.WithContext(ctx),
+		tea.WithInput(nil),
+		tea.WithOutput(io.Discard),
+	}
+
+	app := model.NewApp(opts)
+	_ = app.Run()
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	netease := &Netease{App: app}
+	pm := playlist.NewPlaylistManager()
+	_ = pm.Initialize(0, []structs.Song{{Id: 1, Name: "测试歌曲"}})
+	netease.player = &Player{
+		netease:         netease,
+		playlistManager: pm,
+		Player:          &nowPlayingFakeBackend{state: types.Playing},
+	}
+	page := NewNowPlayingPage(netease)
+	page.commentPanel.fetchPageFn = func(int64, int, int64) (structs.CommentPage, error) {
+		return structs.CommentPage{}, nil
+	}
+
+	nowPlayingPlain := ansi.Strip(page.View(app))
+	if strings.Contains(nowPlayingPlain, "网易云音乐") || strings.Contains(nowPlayingPlain, "»") {
+		t.Fatalf("NowPlayingPage should hide top status bar, got:\n%s", nowPlayingPlain)
+	}
+
+	mainPlain := ansi.Strip(app.MustMain().View(app))
+	if !strings.Contains(mainPlain, "网易云音乐") {
+		t.Fatalf("Main page should still render top status bar after returning, got:\n%s", mainPlain)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,7 +15,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/model"
+	"github.com/buger/jsonparser"
 	xansi "github.com/charmbracelet/x/ansi"
+	"github.com/go-musicfox/netease-music/service"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
@@ -222,6 +225,17 @@ type CoverRenderer struct {
 	lastWinW        int
 	lastWinH        int
 
+	avatarGridMu    sync.Mutex
+	avatarGridCache map[string]avatarGridEntry
+	avatarFetching  map[string]bool
+
+	coverResolveMu     sync.Mutex
+	artistPicCache     map[int64]string
+	resolvedCoverCache map[int64]string
+	resolvingSong      map[int64]bool
+	failedCoverURLs    map[string]bool
+	fetchArtistPicFn   func(artistID int64) string
+
 	animImageID     uint32      // ID for animated cover
 	lastAngle       float64     // Last rendered rotation angle
 	lastPlayerState types.State // Track player state to control animation
@@ -384,7 +398,7 @@ func (r *CoverRenderer) Update(msg tea.Msg, a *model.App) {
 // calculateDimensions calculates the cover image display dimensions.
 func (r *CoverRenderer) calculateDimensions() {
 	main := r.netease.MustMain()
-	spaceHeight := max(0, r.netease.EffectiveWindowHeight()-FixedTopBottomRows-main.MenuBottomRow()-r.netease.SpectrumLines(main)-2)
+	spaceHeight := r.netease.EffectiveWindowHeight() - FixedTopBottomRows - main.MenuBottomRow() - r.netease.SpectrumLines(main)
 	r.cols, r.rows = r.dimensionsForSpace(spaceHeight)
 }
 
@@ -519,7 +533,7 @@ func (r *CoverRenderer) PrepareGridCover(a *model.App, main *model.Main) (GridCo
 		return GridCover{}, false
 	}
 
-	coverStartCol := max(main.MenuStartColumn(), 2)
+	coverStartCol := max(main.MenuStartColumn(), 1)
 	if main.CenterEverything() {
 		if c, _, _ := centeredCoverLyricLayout(winW, cols); c > 0 {
 			coverStartCol = c
@@ -553,7 +567,10 @@ func (r *CoverRenderer) PrepareGridCoverWithBounds(a *model.App, coverCol0, cols
 	if song.Id == 0 && song.Name == "" {
 		return GridCover{}, false
 	}
-	picUrl := getCoverUrl(song)
+	picUrl := r.resolveCoverURL(song)
+	if picUrl == "" {
+		return GridCover{}, false
+	}
 
 	proto := r.protocol()
 	spin := configs.AppConfig.Main.Lyric.Cover.Spin && !r.isTmux() && proto == kitty.ProtocolKitty
@@ -629,7 +646,7 @@ func (r *CoverRenderer) PrepareGridCoverWithBounds(a *model.App, coverCol0, cols
 		r.fetchingKey = cacheKey
 		r.mu.Unlock()
 
-		go func(ctx context.Context, url, key string, c, rw int) {
+		go func(ctx context.Context, songID int64, url, key string, c, rw int) {
 			fetchCtx, fetchCancel := context.WithTimeout(ctx, 15*time.Second)
 			defer fetchCancel()
 			_, err := r.imageCache.GetImage(fetchCtx, url, c, rw)
@@ -641,10 +658,11 @@ func (r *CoverRenderer) PrepareGridCoverWithBounds(a *model.App, coverCol0, cols
 				r.fetchingKey = ""
 			}
 			r.mu.Unlock()
-			if err == nil {
-				r.triggerRerender()
+			if err != nil {
+				r.markCoverURLFailed(songID, url)
 			}
-		}(ctx, picUrl, cacheKey, cols, rows)
+			r.triggerRerender()
+		}(ctx, song.Id, picUrl, cacheKey, cols, rows)
 	}
 
 	return GridCover{}, false
@@ -910,7 +928,7 @@ func (r *CoverRenderer) View(a *model.App, main *model.Main) (view string, lines
 	// Calculate start column. In centerEverything mode, center the cover and the
 	// lyric block together as a single group so they stay visually grouped and
 	// centered in the window; otherwise align with the menu arrow.
-	coverStartCol := max(main.MenuStartColumn(), 2)
+	coverStartCol := max(main.MenuStartColumn(), 1)
 	if main.CenterEverything() {
 		if c, _, _ := centeredCoverLyricLayout(r.netease.WindowWidth(), r.cols); c > 0 {
 			coverStartCol = c
@@ -918,7 +936,7 @@ func (r *CoverRenderer) View(a *model.App, main *model.Main) (view string, lines
 	}
 
 	song := r.state.CurSong()
-	picUrl := getCoverUrl(song)
+	picUrl := r.resolveCoverURL(song)
 
 	if picUrl == "" {
 		return "", 0
@@ -1753,23 +1771,175 @@ func centeredCoverLyricLayout(windowWidth, coverWidth int) (coverStartCol, lyric
 	return coverStartCol, lyricStartCol, lyricWidth
 }
 
-// getCoverUrl extracts the cover URL from a song, with resize parameter.
-// Falls back to NetEase's default album cover when the track has no image.
+// isPlaceholderCoverURL returns true when u is empty or points to NetEase's
+// generic album/artist silhouette placeholder image.
+func isPlaceholderCoverURL(u string) bool {
+	u = strings.TrimSpace(u)
+	if u == "" {
+		return true
+	}
+	return strings.Contains(u, "5639395138885805.jpg") ||
+		strings.Contains(u, "18686200023602583.jpg")
+}
+
+// getCoverUrl extracts the direct cover URL from a song, falling back to
+// NetEase's default image when both album and DJ radio covers are missing.
 func getCoverUrl(song structs.Song) string {
 	picUrl := song.PicUrl
-	if picUrl == "" {
-		if song.DjRadioEpisodeId != 0 && song.DjRadio.PicUrl != "" {
+	if isPlaceholderCoverURL(picUrl) {
+		if song.DjRadioEpisodeId != 0 && !isPlaceholderCoverURL(song.DjRadio.PicUrl) {
 			picUrl = song.DjRadio.PicUrl
 		} else {
 			picUrl = kitty.DefaultCoverURL
 		}
 	}
-	// Add resize parameter for better performance (request smaller image)
 	return app.AddResizeParamForPicUrl(picUrl, 512)
+}
+
+func defaultFetchArtistPicURL(artistID int64) string {
+	if artistID <= 0 {
+		return ""
+	}
+	svc := &service.ArtistsService{ID: strconv.FormatInt(artistID, 10)}
+	code, resp := svc.Artists()
+	if code != 200 || len(resp) == 0 {
+		return ""
+	}
+	if pic, err := jsonparser.GetString(resp, "artist", "picUrl"); err == nil && !isPlaceholderCoverURL(pic) {
+		return pic
+	}
+	if pic, err := jsonparser.GetString(resp, "artist", "img1v1Url"); err == nil && !isPlaceholderCoverURL(pic) {
+		return pic
+	}
+	return ""
+}
+
+func (r *CoverRenderer) isCoverURLFailed(url string) bool {
+	if r == nil || url == "" {
+		return false
+	}
+	r.coverResolveMu.Lock()
+	defer r.coverResolveMu.Unlock()
+	return r.failedCoverURLs[url]
+}
+
+func (r *CoverRenderer) markCoverURLFailed(songID int64, failedURL string) {
+	if r == nil || failedURL == "" {
+		return
+	}
+	r.coverResolveMu.Lock()
+	if r.failedCoverURLs == nil {
+		r.failedCoverURLs = make(map[string]bool)
+	}
+	r.failedCoverURLs[failedURL] = true
+	if cur, ok := r.resolvedCoverCache[songID]; ok && app.AddResizeParamForPicUrl(cur, 512) == failedURL {
+		if cur == kitty.DefaultCoverURL {
+			delete(r.failedCoverURLs, failedURL)
+		} else {
+			r.resolvedCoverCache[songID] = kitty.DefaultCoverURL
+		}
+	}
+	r.coverResolveMu.Unlock()
+}
+
+// resolveCoverURL picks the cover URL for song in order:
+// 1. Valid song/album cover (if not failed),
+// 2. DJ radio episode cover (if not failed),
+// 3. First artist photo (queried asynchronously once per song/artist),
+// 4. NetEase default placeholder image (kitty.DefaultCoverURL).
+// Returns "" while an artist photo lookup is in progress so the UI can draw
+// a gray-white placeholder immediately.
+func (r *CoverRenderer) resolveCoverURL(song structs.Song) string {
+	if !isPlaceholderCoverURL(song.PicUrl) {
+		sized := app.AddResizeParamForPicUrl(song.PicUrl, 512)
+		if !r.isCoverURLFailed(sized) {
+			return sized
+		}
+	}
+	if song.DjRadioEpisodeId != 0 && !isPlaceholderCoverURL(song.DjRadio.PicUrl) {
+		sized := app.AddResizeParamForPicUrl(song.DjRadio.PicUrl, 512)
+		if !r.isCoverURLFailed(sized) {
+			return sized
+		}
+	}
+
+	if r == nil {
+		return app.AddResizeParamForPicUrl(kitty.DefaultCoverURL, 512)
+	}
+
+	var artistID int64
+	if len(song.Artists) > 0 && song.Artists[0].Id > 0 {
+		artistID = song.Artists[0].Id
+	}
+
+	r.coverResolveMu.Lock()
+	if cached, ok := r.resolvedCoverCache[song.Id]; ok {
+		r.coverResolveMu.Unlock()
+		return app.AddResizeParamForPicUrl(cached, 512)
+	}
+	if artistID == 0 {
+		if r.resolvedCoverCache == nil {
+			r.resolvedCoverCache = make(map[int64]string)
+		}
+		r.resolvedCoverCache[song.Id] = kitty.DefaultCoverURL
+		r.coverResolveMu.Unlock()
+		return app.AddResizeParamForPicUrl(kitty.DefaultCoverURL, 512)
+	}
+	if artistPic, ok := r.artistPicCache[artistID]; ok {
+		chosen := kitty.DefaultCoverURL
+		if !isPlaceholderCoverURL(artistPic) && !r.failedCoverURLs[app.AddResizeParamForPicUrl(artistPic, 512)] {
+			chosen = artistPic
+		}
+		if r.resolvedCoverCache == nil {
+			r.resolvedCoverCache = make(map[int64]string)
+		}
+		r.resolvedCoverCache[song.Id] = chosen
+		r.coverResolveMu.Unlock()
+		return app.AddResizeParamForPicUrl(chosen, 512)
+	}
+	if r.resolvingSong[song.Id] {
+		r.coverResolveMu.Unlock()
+		return ""
+	}
+	if r.resolvingSong == nil {
+		r.resolvingSong = make(map[int64]bool)
+	}
+	r.resolvingSong[song.Id] = true
+	fetchArtist := r.fetchArtistPicFn
+	r.coverResolveMu.Unlock()
+
+	if fetchArtist == nil {
+		fetchArtist = defaultFetchArtistPicURL
+	}
+
+	go func(sID, aID int64) {
+		artistPic := fetchArtist(aID)
+
+		r.coverResolveMu.Lock()
+		if r.artistPicCache == nil {
+			r.artistPicCache = make(map[int64]string)
+		}
+		if r.resolvedCoverCache == nil {
+			r.resolvedCoverCache = make(map[int64]string)
+		}
+		r.artistPicCache[aID] = artistPic
+		chosen := kitty.DefaultCoverURL
+		if !isPlaceholderCoverURL(artistPic) && !r.failedCoverURLs[app.AddResizeParamForPicUrl(artistPic, 512)] {
+			chosen = artistPic
+		}
+		r.resolvedCoverCache[sID] = chosen
+		delete(r.resolvingSong, sID)
+		r.coverResolveMu.Unlock()
+
+		r.triggerRerender()
+	}(song.Id, artistID)
+
+	return ""
 }
 
 // ClearDisplayed clears the displayed cover image when switching pages.
 func (r *CoverRenderer) ClearDisplayed() {
+	r.ClearAvatarGrid()
 	if !r.IsEnabled() {
 		return
 	}
@@ -1808,6 +1978,7 @@ func (r *CoverRenderer) ClearDisplayed() {
 // Close cleans up the cover renderer, clearing any displayed images.
 // This should be called when the application exits.
 func (r *CoverRenderer) Close() {
+	r.ClearAvatarGrid()
 	if !r.kittySupport {
 		return
 	}
@@ -1894,4 +2065,111 @@ func (r *CoverRenderer) Close() {
 	time.Sleep(10 * time.Millisecond)
 
 	r.ClearCache()
+}
+
+type avatarGridEntry struct {
+	id   uint32
+	rows []string
+}
+
+// PrepareGridAvatar prepares a small grid-resident avatar (Kitty placeholders
+// or Halfblocks) for comment panels, asynchronously downloading the image if needed.
+func (r *CoverRenderer) PrepareGridAvatar(a *model.App, avatarURL string, cols, rows int) ([]string, bool) {
+	if r == nil || r.imageCache == nil || avatarURL == "" || cols <= 0 || rows <= 0 {
+		return nil, false
+	}
+
+	sizedURL := app.AddResizeParamForPicUrl(avatarURL, 128)
+	proto := r.protocol()
+	if !proto.IsGridProtocol() {
+		proto = kitty.ProtocolHalfblocks
+	}
+	appBg, bgKey := appBackgroundColorAndKey(a)
+	cacheKey := fmt.Sprintf("%s|%d|%d|%s|%s", sizedURL, cols, rows, proto, bgKey)
+
+	r.avatarGridMu.Lock()
+	if entry, ok := r.avatarGridCache[cacheKey]; ok && len(entry.rows) == rows {
+		out := entry.rows
+		r.avatarGridMu.Unlock()
+		return out, true
+	}
+	fetching := r.avatarFetching[cacheKey]
+	r.avatarGridMu.Unlock()
+
+	if img, ok := r.imageCache.PeekImage(sizedURL, cols, rows); ok {
+		var newRows []string
+		var newID uint32
+		if proto == kitty.ProtocolKitty {
+			newID = kitty.NewImageID()
+			seq, err := kitty.TransmitVirtual(img, cols, rows, newID, r.isTmux())
+			if err != nil {
+				return nil, false
+			}
+			r.writeStdout(seq)
+			newRows = kitty.RenderKittyPlaceholders(newID, cols, rows)
+		} else {
+			newRows = kitty.RenderHalfblocks(img, cols, rows, appBg)
+		}
+
+		r.avatarGridMu.Lock()
+		if r.avatarGridCache == nil {
+			r.avatarGridCache = make(map[string]avatarGridEntry)
+		}
+		if old, exists := r.avatarGridCache[cacheKey]; exists && old.id != 0 && old.id != newID {
+			r.avatarGridMu.Unlock()
+			r.writeStdout(r.wrapForTmux(kitty.DeleteImage(old.id)))
+			r.avatarGridMu.Lock()
+		}
+		r.avatarGridCache[cacheKey] = avatarGridEntry{id: newID, rows: newRows}
+		delete(r.avatarFetching, cacheKey)
+		r.avatarGridMu.Unlock()
+		return newRows, true
+	}
+
+	if !fetching {
+		r.avatarGridMu.Lock()
+		if r.avatarFetching == nil {
+			r.avatarFetching = make(map[string]bool)
+		}
+		if !r.avatarFetching[cacheKey] {
+			r.avatarFetching[cacheKey] = true
+			r.avatarGridMu.Unlock()
+			go func(url, key string, c, rw int) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_, err := r.imageCache.GetImage(ctx, url, c, rw)
+				r.avatarGridMu.Lock()
+				delete(r.avatarFetching, key)
+				r.avatarGridMu.Unlock()
+				if err == nil {
+					r.triggerRerender()
+				}
+			}(sizedURL, cacheKey, cols, rows)
+		} else {
+			r.avatarGridMu.Unlock()
+		}
+	}
+	return nil, false
+}
+
+// ClearAvatarGrid removes cached avatar rows and deletes any uploaded Kitty
+// virtual images belonging to comment avatars.
+func (r *CoverRenderer) ClearAvatarGrid() {
+	if r == nil {
+		return
+	}
+	r.avatarGridMu.Lock()
+	var ids []uint32
+	for _, entry := range r.avatarGridCache {
+		if entry.id != 0 {
+			ids = append(ids, entry.id)
+		}
+	}
+	r.avatarGridCache = nil
+	r.avatarFetching = nil
+	r.avatarGridMu.Unlock()
+
+	for _, id := range ids {
+		r.writeStdout(r.wrapForTmux(kitty.DeleteImage(id)))
+	}
 }

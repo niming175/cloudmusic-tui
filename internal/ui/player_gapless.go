@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -10,10 +9,7 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/player"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
 	"github.com/go-musicfox/go-musicfox/internal/types"
-	"github.com/go-musicfox/go-musicfox/utils/app"
 	"github.com/go-musicfox/go-musicfox/utils/errorx"
-	"github.com/go-musicfox/go-musicfox/utils/netease"
-	"github.com/go-musicfox/go-musicfox/utils/notify"
 )
 
 func (p *Player) maybePreloadGapless(position time.Duration) {
@@ -108,13 +104,6 @@ func (p *Player) commitGaplessTransition(transition player.GaplessTransition) {
 	p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 	p.updateDesktopLyrics()
 	p.netease.Rerender(false)
-	go notify.Notify(notify.NotifyContent{
-		Title:   "正在播放: " + song.Name,
-		Text:    fmt.Sprintf("%s - %s", song.ArtistName(), song.Album.Name),
-		Icon:    app.AddResizeParamForPicUrl(song.PicUrl, 60),
-		Url:     netease.WebUrlOfSong(song.Id),
-		GroupId: types.GroupID,
-	})
 }
 
 func (p *Player) cancelGaplessPreload() {

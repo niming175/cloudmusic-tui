@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/x/ansi"
-
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
 	"github.com/go-musicfox/go-musicfox/internal/ui/kitty"
@@ -189,27 +187,6 @@ func TestOverlayGridCoverPreservesLineCountAndWidth(t *testing.T) {
 	}
 }
 
-func TestOverlayGridCoverDrawsBorderWhenSpaceAllows(t *testing.T) {
-	base := strings.Repeat("\n", 5)
-	cover := GridCover{
-		StartCol: 2,
-		Cols:     4,
-		Rows:     2,
-		RowsText: []string{"AAAA", "BBBB"},
-	}
-	out := overlayGridCover(base, cover, 1, 5, 20)
-	plain := ansi.Strip(out)
-	lines := strings.Split(plain, "\n")
-	if len(lines) != strings.Count(base, "\n")+1 {
-		t.Fatalf("line count changed: got %d, want %d", len(lines), strings.Count(base, "\n")+1)
-	}
-	for _, want := range []string{"╭────╮", "│AAAA│", "│BBBB│", "╰────╯"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected border segment %q in output:\n%s", want, plain)
-		}
-	}
-}
-
 func TestGetCoverUrlFallsBackToDefaultNeteaseCover(t *testing.T) {
 	if got := getCoverUrl(structs.Song{Id: 1, Name: "无封面"}); !strings.HasPrefix(got, kitty.DefaultCoverURL) {
 		t.Fatalf("getCoverUrl empty pic = %q, want prefix %q", got, kitty.DefaultCoverURL)
@@ -224,6 +201,57 @@ func TestGetCoverUrlFallsBackToDefaultNeteaseCover(t *testing.T) {
 	if got := getCoverUrl(djSong); !strings.HasPrefix(got, "https://example.com/dj.jpg") {
 		t.Fatalf("getCoverUrl dj song = %q, want dj cover", got)
 	}
+}
+
+func TestResolveCoverURLFallsBackToArtistThenDefault(t *testing.T) {
+	r := &CoverRenderer{
+		fetchArtistPicFn: func(artistID int64) string {
+			if artistID == 77 {
+				return "https://example.com/artist77.jpg"
+			}
+			return ""
+		},
+	}
+
+	songWithArtistPic := structs.Song{
+		Id:      101,
+		Name:    "无专辑图歌曲",
+		Artists: []structs.Artist{{Id: 77, Name: "于魁智"}},
+	}
+	if first := r.resolveCoverURL(songWithArtistPic); first != "" {
+		t.Fatalf("expected async resolution empty initial URL, got %q", first)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if got := r.resolveCoverURL(songWithArtistPic); got != "" {
+			if !strings.HasPrefix(got, "https://example.com/artist77.jpg") {
+				t.Fatalf("resolved artist cover = %q, want artist77 photo", got)
+			}
+			goto checkDefaultFallback
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for artist cover resolution")
+
+checkDefaultFallback:
+	songWithoutAnyPic := structs.Song{
+		Id:      102,
+		Name:    "全无封面歌曲",
+		Album:   structs.Album{PicUrl: "https://p1.music.126.net/6y-UleORITEDbvrOLV0Q8A==/5639395138885805.jpg"},
+		Artists: []structs.Artist{{Id: 88, Name: "无图歌手"}},
+	}
+	_ = r.resolveCoverURL(songWithoutAnyPic)
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if got := r.resolveCoverURL(songWithoutAnyPic); got != "" {
+			if !strings.HasPrefix(got, kitty.DefaultCoverURL) {
+				t.Fatalf("resolved default cover = %q, want prefix %q", got, kitty.DefaultCoverURL)
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for default NetEase cover fallback")
 }
 
 func TestDimensionsForSpaceRespectsPixelMinMaxAndMaxCols(t *testing.T) {

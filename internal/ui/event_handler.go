@@ -400,10 +400,7 @@ func playOrToggle(netease *Netease, selectedIndex int) {
 // 内置处理（hover、右键 ContextMenu、单击/双击、返回按钮、面包屑、tab、
 // 菜单区滚轮滚动、侧键菜单导航）。
 func (h *EventHandler) MouseMsgHandle(msg tea.MouseMsg, a *model.App) (stopPropagation bool, newPage model.Page, cmd tea.Cmd) {
-	var (
-		player = h.netease.player
-		main   = a.MustMain()
-	)
+	main := a.MustMain()
 
 	// 登录页需要自己处理鼠标点击（输入框/按钮），这里不要吞掉事件
 	if _, ok := a.CurPage().(*LoginPage); ok {
@@ -433,25 +430,12 @@ func (h *EventHandler) MouseMsgHandle(msg tea.MouseMsg, a *model.App) (stopPropa
 	case tea.MouseWheelMsg:
 		switch mouse.Button {
 		case tea.MouseWheelUp, tea.MouseWheelDown:
-			// 菜单区滚轮 → 委托 foxful-cli 滚动菜单；其他区域 → 调音量。
+			// 菜单区滚轮 → 委托 foxful-cli 滚动菜单；非菜单区取消滚轮调节音量。
 			// 对齐 foxful-cli 内部 0-based mouse.Y 坐标系，勿加偏移。
 			if mouse.Y >= main.MenuStartRow() && mouse.Y < main.MenuBottomRow() {
 				return false, nil, nil
 			}
-			if mouse.Button == tea.MouseWheelDown {
-				if mouse.Mod == tea.ModCtrl {
-					player.SetVolume(max(player.Volume()-h.mouseVolumeStep, 0))
-				} else {
-					player.DownVolume()
-				}
-			} else {
-				if mouse.Mod == tea.ModCtrl {
-					player.SetVolume(min(player.Volume()+h.mouseVolumeStep, 100))
-				} else {
-					player.UpVolume()
-				}
-			}
-			return true, main, a.Tick(time.Nanosecond)
+			return false, nil, nil
 		case tea.MouseWheelLeft, tea.MouseWheelRight:
 			// 水平滚轮不映射切歌，避免触控板手势转换为多条消息时重复切歌。
 			// 用户可继续使用键盘快捷键切歌。

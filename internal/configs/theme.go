@@ -44,6 +44,8 @@ type ThemeConfig struct {
 	HideMenu bool `koanf:"hideMenu"`
 	// 纯净播放页内容区最大宽度（像素，0 表示不限制）
 	ContentMaxWidth int `koanf:"contentMaxWidth"`
+	// 纯净播放页内容区顶部内边距（像素）
+	ContentPaddingTop int `koanf:"contentPaddingTop"`
 	// 纯净播放页内容区左内边距（像素）
 	ContentPaddingLeft int `koanf:"contentPaddingLeft"`
 	// 纯净播放页内容区右内边距（像素）
