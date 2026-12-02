@@ -21,7 +21,7 @@ reducedMotion = false
 # 启动时是否自动签到 (网易云有风控，建议关闭)
 signIn = false
 # 启动时是否检查应用更新
-checkUpdate = true
+checkUpdate = false
 
 
 # 主界面与核心功能配置

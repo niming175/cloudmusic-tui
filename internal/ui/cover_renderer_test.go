@@ -1,13 +1,23 @@
 package ui
 
 import (
+	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
+	"github.com/go-musicfox/go-musicfox/internal/types"
 	"github.com/go-musicfox/go-musicfox/internal/ui/kitty"
 )
 
@@ -284,6 +294,38 @@ func TestDimensionsForSpaceRespectsPixelMinMaxAndMaxCols(t *testing.T) {
 	}
 }
 
+func TestFixedSquareDimensionsForSpaceIgnoresWidthRatio(t *testing.T) {
+	_, netease := newFormPageTestApp(t)
+	r := &CoverRenderer{
+		netease: netease,
+		picker:  kitty.Picker{FontSize: kitty.FontSize{Width: 10, Height: 20}},
+	}
+
+	configs.AppConfig.Main.Lyric.Cover.MinSize = 200
+	configs.AppConfig.Main.Lyric.Cover.MaxSize = 600
+	configs.AppConfig.Main.Lyric.Cover.WidthRatio = 0.2
+	_, _ = netease.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	smallCols, smallRows := r.fixedSquareDimensionsForSpace(30, 80)
+
+	configs.AppConfig.Main.Lyric.Cover.MinSize = 500
+	configs.AppConfig.Main.Lyric.Cover.WidthRatio = 0.8
+	_, _ = netease.Update(tea.WindowSizeMsg{Width: 240, Height: 40})
+	wideCols, wideRows := r.fixedSquareDimensionsForSpace(30, 180)
+
+	if smallCols != 32 || smallRows != 16 {
+		t.Fatalf("fixed cover got %dx%d, want 32x16", smallCols, smallRows)
+	}
+	if wideCols != smallCols || wideRows != smallRows {
+		t.Fatalf("fixed cover changed across configs/window widths: %dx%d vs %dx%d", smallCols, smallRows, wideCols, wideRows)
+	}
+
+	// Only shrinks proportionally when viewport is physically smaller than targetPx.
+	tightCols, tightRows := r.fixedSquareDimensionsForSpace(12, 30)
+	if tightCols != 24 || tightRows != 12 {
+		t.Fatalf("tight viewport fixed cover got %dx%d, want 24x12", tightCols, tightRows)
+	}
+}
+
 func TestCoverDebugEnabled(t *testing.T) {
 	prev := configs.AppConfig
 	t.Cleanup(func() { configs.AppConfig = prev })
@@ -548,5 +590,213 @@ func TestCoverCloseWithDebugDoesNotHang(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Close hung with debug enabled")
+	}
+}
+
+func newTestPNGServer(t *testing.T, fill color.RGBA) *httptest.Server {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			img.SetRGBA(x, y, fill)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_ = png.Encode(w, img)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestGridCoverNoFlickerOnWindowSizeAndDelayedDelete(t *testing.T) {
+	prevWrite := coverStdoutWrite
+	var writes []string
+	coverStdoutWrite = func(s string) (int, error) {
+		writes = append(writes, s)
+		return len(s), nil
+	}
+	t.Cleanup(func() { coverStdoutWrite = prevWrite })
+
+	kitty.SetTmuxPassthroughForTest(false)
+	t.Cleanup(func() { kitty.SetTmuxPassthroughForTest(false) })
+
+	srvA := newTestPNGServer(t, color.RGBA{R: 200, G: 40, B: 40, A: 255})
+	srvB := newTestPNGServer(t, color.RGBA{R: 40, G: 40, B: 200, A: 255})
+
+	songA := structs.Song{Id: 101, Name: "Song A", Album: structs.Album{PicUrl: srvA.URL + "/a.png"}}
+	songB := structs.Song{Id: 102, Name: "Song B", Album: structs.Album{PicUrl: srvB.URL + "/b.png"}}
+	backend := &nowPlayingFakeBackend{state: types.Stopped}
+	netease, _ := newNowPlayingTestContext(t, songA, "测试", backend)
+
+	configs.AppConfig.Main.Lyric.Cover.Show = true
+	cr := &CoverRenderer{
+		netease:      netease,
+		state:        netease.player,
+		imageCache:   kitty.NewImageCache(4),
+		kittySupport: true,
+		picker:       kitty.Picker{Protocol: kitty.ProtocolKitty},
+	}
+	netease.coverRenderer = cr
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := cr.imageCache.GetImage(ctx, getCoverUrl(songA), 10, 5); err != nil {
+		t.Fatalf("warmup songA failed: %v", err)
+	}
+
+	gridA, ok := cr.PrepareGridCoverWithBoundsAllowStopped(netease.App, 4, 10, 5)
+	if !ok || len(gridA.RowsText) != 5 {
+		t.Fatalf("expected songA grid cover when stopped, got ok=%v rows=%d", ok, len(gridA.RowsText))
+	}
+	id1 := cr.activeVirtualID
+	if id1 == 0 || len(writes) != 1 {
+		t.Fatalf("expected initial upload (id=%d, writes=%d)", id1, len(writes))
+	}
+
+	// WindowSizeMsg must not invalidate fixed-dimension grid cache or re-upload.
+	cr.Update(tea.WindowSizeMsg{Width: 160, Height: 45}, netease.App)
+	gridAAfterResize, ok := cr.PrepareGridCoverWithBoundsAllowStopped(netease.App, 4, 10, 5)
+	if !ok || gridAAfterResize.Key != gridA.Key || len(writes) != 1 {
+		t.Fatalf("expected zero re-transmit after WindowSizeMsg (ok=%v writes=%d)", ok, len(writes))
+	}
+
+	// Switching to songB before its image finishes must retain songA cover without DeleteImage.
+	_ = netease.player.playlistManager.Initialize(1, []structs.Song{songA, songB})
+	gridWhileLoading, ok := cr.PrepareGridCoverWithBoundsAllowStopped(netease.App, 4, 10, 5)
+	if !ok || gridWhileLoading.Key != gridA.Key || len(writes) != 1 {
+		t.Fatalf("expected previous cover kept during async load (ok=%v writes=%d)", ok, len(writes))
+	}
+
+	// Once songB finishes caching, transmitting id2 must NOT prepend DeleteImage(id1).
+	if _, err := cr.imageCache.GetImage(ctx, getCoverUrl(songB), 10, 5); err != nil {
+		t.Fatalf("warmup songB failed: %v", err)
+	}
+	gridB, ok := cr.PrepareGridCoverWithBoundsAllowStopped(netease.App, 4, 10, 5)
+	if !ok || gridB.Key == gridA.Key || len(writes) != 2 {
+		t.Fatalf("expected songB upload (ok=%v writes=%d)", ok, len(writes))
+	}
+	if strings.Contains(writes[1], cr.wrapForTmux(kitty.DeleteImage(id1))) {
+		t.Fatalf("expected DeleteImage(%d) deferred past replacement transmit, got %q", id1, writes[1])
+	}
+	id2 := cr.activeVirtualID
+
+	// ClearDisplayed must clean up both active id2 and pending id1.
+	cr.ClearDisplayed()
+	joined := strings.Join(writes[2:], "")
+	if !strings.Contains(joined, cr.wrapForTmux(kitty.DeleteImage(id2))) || !strings.Contains(joined, cr.wrapForTmux(kitty.DeleteImage(id1))) {
+		t.Fatalf("expected ClearDisplayed to delete both id2=%d and id1=%d, got %q", id2, id1, joined)
+	}
+}
+
+func TestPrepareGridAvatarDoesNotEvictMainCoverCache(t *testing.T) {
+	prev := configs.AppConfig
+	configs.AppConfig = &configs.Config{}
+	t.Cleanup(func() { configs.AppConfig = prev })
+
+	srvCover := newTestPNGServer(t, color.RGBA{R: 120, G: 180, B: 80, A: 255})
+	srvAvatar := newTestPNGServer(t, color.RGBA{R: 80, G: 120, B: 180, A: 255})
+
+	mainURL := srvCover.URL + "/cover.png"
+	cr := &CoverRenderer{
+		imageCache:       kitty.NewImageCache(1),
+		avatarImageCache: kitty.NewImageCache(8),
+		kittySupport:     true,
+		picker:           kitty.Picker{Protocol: kitty.ProtocolHalfblocks},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := cr.imageCache.GetImage(ctx, mainURL, 10, 5); err != nil {
+		t.Fatalf("main cover fetch failed: %v", err)
+	}
+
+	avatarURL := srvAvatar.URL + "/avatar.png"
+	_, _ = cr.PrepareGridAvatar(nil, avatarURL, 6, 3)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if rows, ok := cr.PrepareGridAvatar(nil, avatarURL, 6, 3); ok && len(rows) == 3 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if _, ok := cr.imageCache.PeekImage(mainURL, 10, 5); !ok {
+		t.Fatal("expected avatar cache to remain isolated and never evict main cover")
+	}
+}
+
+func TestTmuxHiddenPaneDefersTransmitAndReuploadsCoverAndAvatarsOnReturn(t *testing.T) {
+	prevWrite := coverStdoutWrite
+	var writes atomic.Int32
+	coverStdoutWrite = func(s string) (int, error) {
+		writes.Add(1)
+		return len(s), nil
+	}
+	t.Cleanup(func() { coverStdoutWrite = prevWrite })
+
+	kitty.SetTmuxPassthroughForTest(true)
+	t.Cleanup(func() { kitty.SetTmuxPassthroughForTest(false) })
+
+	srvCover := newTestPNGServer(t, color.RGBA{R: 20, G: 160, B: 220, A: 255})
+	srvAvatar := newTestPNGServer(t, color.RGBA{R: 220, G: 120, B: 40, A: 255})
+
+	song := structs.Song{Id: 901, Name: "Background Switch", Album: structs.Album{PicUrl: srvCover.URL + "/bg.png"}}
+	backend := &nowPlayingFakeBackend{state: types.Playing}
+	netease, _ := newNowPlayingTestContext(t, song, "测试", backend)
+
+	var paneVisible atomic.Bool
+	paneVisible.Store(false)
+
+	configs.AppConfig.Main.Lyric.Cover.Show = true
+	cr := &CoverRenderer{
+		netease:          netease,
+		state:            netease.player,
+		imageCache:       kitty.NewImageCache(4),
+		avatarImageCache: kitty.NewImageCache(8),
+		kittySupport:     true,
+		picker:           kitty.Picker{Protocol: kitty.ProtocolKitty, IsTmux: true},
+		tmuxVisibleCheck: func(bool) bool { return paneVisible.Load() },
+	}
+	t.Cleanup(cr.Close)
+	netease.coverRenderer = cr
+
+	avatarURL := srvAvatar.URL + "/avatar.png"
+
+	// While pane is hidden in another tmux window, images download into RAM
+	// caches without emitting Kitty TransmitVirtual packets that tmux would drop.
+	if _, ok := cr.PrepareGridCoverWithBoundsAllowStopped(netease.App, 4, 10, 5); ok {
+		t.Fatal("expected cover transmit deferred while tmux pane is hidden")
+	}
+	if _, ok := cr.PrepareGridAvatar(netease.App, avatarURL, 6, 3); ok {
+		t.Fatal("expected avatar transmit deferred while tmux pane is hidden")
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		_, cOK := cr.imageCache.PeekImage(getCoverUrl(song), 10, 5)
+		_, aOK := cr.avatarImageCache.PeekImage(avatarURL+"?param=128y128", 6, 3)
+		if cOK && aOK {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if writes.Load() != 0 {
+		t.Fatalf("expected zero stdout Kitty transmits while hidden, got %d", writes.Load())
+	}
+
+	// Switch back to the tmux pane: both cover and avatar upload immediately from memory.
+	paneVisible.Store(true)
+	coverGrid, ok := cr.PrepareGridCoverWithBoundsAllowStopped(netease.App, 4, 10, 5)
+	if !ok || len(coverGrid.RowsText) != 5 {
+		t.Fatalf("expected cover uploaded immediately on pane return, got ok=%v rows=%d", ok, len(coverGrid.RowsText))
+	}
+	avatarRows, ok := cr.PrepareGridAvatar(netease.App, avatarURL, 6, 3)
+	if !ok || len(avatarRows) != 3 {
+		t.Fatalf("expected avatar uploaded immediately on pane return, got ok=%v rows=%d", ok, len(avatarRows))
+	}
+	if writes.Load() != 2 {
+		t.Fatalf("expected 2 Kitty virtual uploads after return, got %d", writes.Load())
 	}
 }

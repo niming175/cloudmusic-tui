@@ -231,7 +231,7 @@ func TestNowPlayingPageRendersDefaultCoverWithBorderWhenSongHasNoPic(t *testing.
 	netease.coverRenderer = cr
 
 	middleH := 20
-	cols, rows := cr.dimensionsForSpace(max(1, middleH-2))
+	cols, rows := cr.fixedSquareDimensionsForSpace(max(1, middleH), 120-2-3-MinLyricWidth-2)
 	if cols <= 0 || rows <= 0 {
 		t.Fatalf("unexpected cover dimensions: %dx%d", cols, rows)
 	}
@@ -293,9 +293,9 @@ func TestNowPlayingPageLeftAlignedLayoutAllocatesRemainingWidthToLyrics(t *testi
 	netease.coverRenderer = cr
 	_, _ = netease.Update(tea.WindowSizeMsg{Width: 150, Height: 35})
 
-	cols, rows := cr.dimensionsForSpaceWithMaxCols(25, 150-2-3-MinLyricWidth-2)
-	if cols != 30 || rows != 15 {
-		t.Fatalf("cover dims got %dx%d, want 30x15", cols, rows)
+	cols, rows := cr.fixedSquareDimensionsForSpace(25, 135-2-3-MinLyricWidth-2)
+	if cols != 32 || rows != 16 {
+		t.Fatalf("cover dims got %dx%d, want 32x16", cols, rows)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -307,7 +307,8 @@ func TestNowPlayingPageLeftAlignedLayoutAllocatesRemainingWidthToLyrics(t *testi
 	if !strings.Contains(plain, longLyric) {
 		t.Fatalf("expected full long lyric to use remaining width, got:\n%s", plain)
 	}
-	gridCover, ok := cr.PrepareGridCoverWithBounds(netease.App, 2, cols, rows)
+	// Width 150, containerW 135 -> containerStartCol=(150-135)/2=7, innerStartCol=7+2=9.
+	gridCover, ok := cr.PrepareGridCoverWithBounds(netease.App, 9, cols, rows)
 	if !ok || len(gridCover.RowsText) == 0 {
 		t.Fatalf("expected prepared gridCover, got ok=%v", ok)
 	}
@@ -316,8 +317,8 @@ func TestNowPlayingPageLeftAlignedLayoutAllocatesRemainingWidthToLyrics(t *testi
 	for i, line := range strings.Split(plain, "\n") {
 		if idx := strings.Index(line, firstCoverRowPlain); idx >= 0 {
 			coverTopLineIdx = i
-			if idx != 2 {
-				t.Fatalf("left-aligned cover offset = %d, want 2 (line=%q)", idx, line)
+			if idx != 9 {
+				t.Fatalf("centered container cover offset = %d, want 9 (line=%q)", idx, line)
 			}
 			break
 		}
@@ -372,8 +373,8 @@ func TestBitmapToBrailleLinesAndBigTitleRendering(t *testing.T) {
 			break
 		}
 	}
-	if albumIdx < 1 || blockLines[albumIdx-1] == "" {
-		t.Fatalf("expected album line directly beneath title with no blank row (albumIdx=%d): %q", albumIdx, blockLines)
+	if albumIdx < 2 || blockLines[albumIdx-1] != "" {
+		t.Fatalf("expected blank placeholder row beneath title when alias is empty (albumIdx=%d): %q", albumIdx, blockLines)
 	}
 }
 
@@ -407,26 +408,24 @@ func TestNowPlayingPageContentMaxWidthAndPadding(t *testing.T) {
 	configs.AppConfig.Theme.ContentPaddingLeft = 20
 	configs.AppConfig.Theme.ContentPaddingRight = 20
 
-	padL, padR, containerW := page.contentContainerBounds(200)
-	if padL != 2 || padR != 2 || containerW != 135 {
-		t.Fatalf("contentContainerBounds(200) = (%d, %d, %d), want (2, 2, 135)", padL, padR, containerW)
+	containerStartCol, padL, padR, containerW := page.contentContainerBounds(200)
+	if containerStartCol != 32 || padL != 2 || padR != 2 || containerW != 135 {
+		t.Fatalf("contentContainerBounds(200) = (%d, %d, %d, %d), want (32, 2, 2, 135)", containerStartCol, padL, padR, containerW)
 	}
 
+	innerPrefix := strings.Repeat(" ", containerStartCol+padL)
+	maxEndCol := containerStartCol + containerW - padR
 	middle := ansi.Strip(page.renderMiddleSection(netease.App, netease.MustMain(), 200, 22))
 	for _, line := range strings.Split(middle, "\n") {
 		trimmed := strings.TrimRight(line, " ")
 		if trimmed == "" {
 			continue
 		}
-		if !strings.HasPrefix(trimmed, "  ") {
-			t.Fatalf("expected 2-column left padding, got line=%q", trimmed)
+		if !strings.HasPrefix(trimmed, innerPrefix) {
+			t.Fatalf("expected %d-column centered container+left padding, got line=%q", len(innerPrefix), trimmed)
 		}
-		if w := len([]rune(trimmed)); w > 133 {
-			// Measure exact display width to confirm containerW (135) - padR (2) limit.
-			_ = w
-		}
-		if runewidthWidth := ansi.StringWidth(trimmed); runewidthWidth > 133 {
-			t.Fatalf("rendered line width = %d exceeds max content inner width 133: %q", runewidthWidth, trimmed)
+		if runewidthWidth := ansi.StringWidth(trimmed); runewidthWidth > maxEndCol {
+			t.Fatalf("rendered line end col = %d exceeds centered max end col %d: %q", runewidthWidth, maxEndCol, trimmed)
 		}
 	}
 }
@@ -541,7 +540,7 @@ func TestNowPlayingPageTopAlignedWithCommentPanels(t *testing.T) {
 	}
 
 	middleH := 32
-	coverCols, coverRows := cr.dimensionsForSpaceWithMaxCols(middleH-1-4, 135-2-3-MinLyricWidth-2)
+	coverCols, coverRows := cr.fixedSquareDimensionsForSpace(middleH-1-4, 135-2-3-MinLyricWidth-2)
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	if _, err := cr.imageCache.GetImage(ctx, getCoverUrl(song), coverCols, coverRows); err != nil {
@@ -652,12 +651,11 @@ func TestNowPlayingPageShowsGrayWhitePlaceholderWhileCoverLoading(t *testing.T) 
 	}
 
 	rawMiddle := page.renderMiddleSection(netease.App, netease.MustMain(), 140, 30)
-	// lipgloss renders Background("#D8D8D8") using truecolor 48;2;216;216;216 (or downgraded 256/16 in no-TTY test profile);
-	// verify cell style on row 2 col 2 has a non-empty background color on formStyledScreen.
+	// Width 140, containerW 135 -> containerStartCol=(140-135)/2=2, padLeft=2 -> cover starts at col 4, row 1.
 	screen := formStyledScreen(rawMiddle)
-	cell := screen.CellAt(2, 1)
+	cell := screen.CellAt(4, 1)
 	if cell == nil || cell.Style.Bg == nil || !colorsEqual(cell.Style.Bg, lipgloss.Color("#D8D8D8")) {
-		t.Fatalf("expected gray-white (#D8D8D8) background placeholder cell at (2, 1), got cell=%+v", cell)
+		t.Fatalf("expected gray-white (#D8D8D8) background placeholder cell at (4, 1), got cell=%+v", cell)
 	}
 }
 
@@ -705,5 +703,99 @@ func TestNowPlayingPageHidesTopStatusBarButMainKeepsIt(t *testing.T) {
 	mainPlain := ansi.Strip(app.MustMain().View(app))
 	if !strings.Contains(mainPlain, "网易云音乐") {
 		t.Fatalf("Main page should still render top status bar after returning, got:\n%s", mainPlain)
+	}
+}
+
+func TestNowPlayingPageLoadsCoverWhenPlayerStopped(t *testing.T) {
+	song := structs.Song{
+		Id:       0,
+		Name:     "未播放封面测试",
+		Duration: 3 * time.Minute,
+		Artists:  []structs.Artist{{Name: "测试歌手"}},
+	}
+	backend := &nowPlayingFakeBackend{state: types.Stopped}
+	netease, page := newNowPlayingTestContext(t, song, "本地音乐", backend)
+
+	configs.AppConfig.Main.Lyric.Cover.Show = true
+	cr := &CoverRenderer{
+		netease:      netease,
+		state:        netease.player,
+		imageCache:   kitty.NewImageCache(4),
+		kittySupport: true,
+		picker:       kitty.Picker{Protocol: kitty.ProtocolHalfblocks},
+	}
+	netease.coverRenderer = cr
+
+	cols, rows := cr.fixedSquareDimensionsForSpace(20, 120-2-3-MinLyricWidth-2)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := cr.imageCache.GetImage(ctx, getCoverUrl(song), cols, rows); err != nil {
+		t.Fatalf("cover cache warmup failed: %v", err)
+	}
+
+	plain := ansi.Strip(page.View(netease.App))
+	if !strings.Contains(plain, "▀") && !strings.Contains(plain, "▄") {
+		t.Fatalf("expected NowPlayingPage to render cover when stopped, got:\n%s", plain)
+	}
+}
+
+func TestNowPlayingPageEqualHeight16RowsAnd8LyricLines(t *testing.T) {
+	var lrcBuilder strings.Builder
+	for i := 1; i <= 12; i++ {
+		sec := i * 10
+		lrcBuilder.WriteByte('[')
+		lrcBuilder.WriteByte(byte('0' + (sec/60)/10))
+		lrcBuilder.WriteByte(byte('0' + (sec/60)%10))
+		lrcBuilder.WriteByte(':')
+		lrcBuilder.WriteByte(byte('0' + (sec%60)/10))
+		lrcBuilder.WriteByte(byte('0' + (sec%60)%10))
+		lrcBuilder.WriteString(".00]第")
+		lrcBuilder.WriteByte(byte('A' + i - 1))
+		lrcBuilder.WriteString("行歌词内容\n")
+	}
+
+	song := structs.Song{
+		Id:       888,
+		Name:     "等高八行歌词",
+		Duration: 3 * time.Minute,
+		Album:    structs.Album{Name: "测试专辑"},
+		Artists:  []structs.Artist{{Name: "测试歌手"}},
+	}
+	_, netease := newFormPageTestApp(t)
+	pm := playlist.NewPlaylistManager()
+	_ = pm.Initialize(0, []structs.Song{song})
+	netease.player = &Player{
+		netease:         netease,
+		playlistManager: pm,
+		playingSource:   "测试歌单",
+		Player:          &nowPlayingFakeBackend{state: types.Playing},
+	}
+	ls := lyric.NewService(nowPlayingCustomLyricFetcher{lrc: lrcBuilder.String()}, false, 0, true)
+	if err := ls.SetSong(context.Background(), song); err != nil {
+		t.Fatalf("SetSong failed: %v", err)
+	}
+	configs.AppConfig.Main.Lyric.Show = true
+	configs.AppConfig.Main.Lyric.Lines = 5
+	ls.UpdatePosition(42 * time.Second)
+	netease.lyricService = ls
+	netease.player.lyricService = ls
+	netease.lyricRenderer = NewLyricRenderer(netease, ls, true)
+	netease.lyricRenderer.isVisible = true
+
+	page := NewNowPlayingPage(netease)
+	block := page.buildRightBlockLines(100, nowPlayingCoverRows)
+	if len(block) != 16 {
+		t.Fatalf("right block height = %d, want 16 to match fixed cover rows", len(block))
+	}
+
+	// Count rendered lyric rows appended at the bottom of the 16-row right block.
+	lyricCount := 0
+	for _, line := range block {
+		if strings.Contains(ansi.Strip(line), "行歌词内容") {
+			lyricCount++
+		}
+	}
+	if lyricCount != 8 {
+		t.Fatalf("rendered lyric rows = %d, want 8 (block=%q)", lyricCount, block)
 	}
 }

@@ -218,16 +218,24 @@ type CoverRenderer struct {
 	skipFrames    int    // Number of View calls to skip before rendering (for resize timing)
 
 	activeVirtualID uint32   // Active Kitty virtual placement image ID (U=1)
+	pendingDeleteID uint32   // Previous Kitty virtual ID awaiting delayed deletion after replacement renders
 	gridCacheKey    string   // Cache key for gridRows
+	gridCols        int      // Column count of gridRows
 	gridRows        []string // Pre-rendered placeholder or halfblock rows
 	fetchingKey     string   // In-flight async static image fetch key
 	fetchCancel     context.CancelFunc
 	lastWinW        int
 	lastWinH        int
 
-	avatarGridMu    sync.Mutex
-	avatarGridCache map[string]avatarGridEntry
-	avatarFetching  map[string]bool
+	wasHiddenInTmux  bool
+	watcherRunning   bool
+	closed           bool
+	tmuxVisibleCheck func(fresh bool) bool
+
+	avatarGridMu     sync.Mutex
+	avatarImageCache *kitty.ImageCache
+	avatarGridCache  map[string]avatarGridEntry
+	avatarFetching   map[string]bool
 
 	coverResolveMu     sync.Mutex
 	artistPicCache     map[int64]string
@@ -293,6 +301,7 @@ func NewCoverRenderer(netease *Netease, state playerRendererState) *CoverRendere
 		netease:          netease,
 		state:            state,
 		imageCache:       kitty.NewImageCache(10),
+		avatarImageCache: kitty.NewImageCache(48),
 		kittySupport:     kittySupport,
 		picker:           picker,
 		animImageID:      kitty.NewImageID(),
@@ -382,9 +391,15 @@ func (r *CoverRenderer) Update(msg tea.Msg, a *model.App) {
 		r.imageRendered = false
 		r.lastStartRow = 0
 		r.lastStartCol = 0
-		r.currentSongId = 0
-		r.gridCacheKey = ""
-		r.gridRows = nil
+		// Grid protocols encode (cols, rows) in gridCacheKey and re-upload only
+		// when dimensions or image URL actually change, avoiding flicker on
+		// no-op WindowSizeMsg bursts.
+		if !r.protocol().IsGridProtocol() {
+			r.currentSongId = 0
+			r.gridCacheKey = ""
+			r.gridCols = 0
+			r.gridRows = nil
+		}
 		r.forceRerender = true // Force re-render on next View call
 		r.cols = 0             // Reset to trigger recalculation in View
 		r.rows = 0
@@ -392,6 +407,11 @@ func (r *CoverRenderer) Update(msg tea.Msg, a *model.App) {
 			r.skipFrames = 2 // Skip 2 frames for non-grid protocols to let bubbletea finish redrawing
 		}
 		r.mu.Unlock()
+	case tea.FocusMsg:
+		if r.isTmux() && r.protocol() == kitty.ProtocolKitty {
+			r.InvalidateVirtualGrid()
+			r.triggerRerender()
+		}
 	}
 }
 
@@ -411,6 +431,43 @@ func (r *CoverRenderer) cellPixelSize() (cellW, cellH int) {
 
 func (r *CoverRenderer) dimensionsForSpace(spaceHeight int) (cols, rows int) {
 	return r.dimensionsForSpaceWithMaxCols(spaceHeight, 0)
+}
+
+const nowPlayingCoverRows = 16
+
+func (r *CoverRenderer) fixedSquareDimensionsForSpace(spaceHeight, maxCols int) (cols, rows int) {
+	if spaceHeight < MinSpaceHeight {
+		return 0, 0
+	}
+
+	cellW, cellH := r.cellPixelSize()
+	sidePx := nowPlayingCoverRows * cellH
+	targetCols := max(MinCoverCols, (sidePx+cellW/2)/cellW)
+	if spaceHeight >= nowPlayingCoverRows && (maxCols <= 0 || maxCols >= targetCols) {
+		return targetCols, nowPlayingCoverRows
+	}
+
+	if maxCols > 0 {
+		if maxPxW := maxCols * cellW; maxPxW < sidePx {
+			sidePx = maxPxW
+		}
+	}
+	if maxPxH := spaceHeight * cellH; maxPxH < sidePx {
+		sidePx = maxPxH
+	}
+
+	cols = (sidePx + cellW/2) / cellW
+	rows = (sidePx + cellH/2) / cellH
+	if maxCols > 0 && cols > maxCols {
+		cols = maxCols
+	}
+	if rows > spaceHeight {
+		rows = spaceHeight
+	}
+	if cols < MinCoverCols || rows < MinCoverRows {
+		return 0, 0
+	}
+	return cols, rows
 }
 
 func (r *CoverRenderer) dimensionsForSpaceWithMaxCols(spaceHeight, maxCols int) (cols, rows int) {
@@ -502,6 +559,86 @@ func (r *CoverRenderer) wrapForTmux(seq string) string {
 	return seq
 }
 
+// InvalidateVirtualGrid clears cached Kitty virtual placement IDs and placeholder
+// rows for both the main cover and comment avatars while preserving downloaded
+// images in memory, forcing fresh TransmitVirtual uploads on the next View().
+func (r *CoverRenderer) InvalidateVirtualGrid() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.activeVirtualID = 0
+	r.pendingDeleteID = 0
+	r.gridCacheKey = ""
+	r.gridCols = 0
+	r.gridRows = nil
+	r.mu.Unlock()
+
+	r.avatarGridMu.Lock()
+	r.avatarGridCache = nil
+	r.avatarFetching = nil
+	r.avatarGridMu.Unlock()
+}
+
+func (r *CoverRenderer) checkTmuxPaneVisible(fresh bool) bool {
+	if !r.isTmux() || r.protocol() != kitty.ProtocolKitty {
+		return true
+	}
+	var visible bool
+	if r.tmuxVisibleCheck != nil {
+		visible = r.tmuxVisibleCheck(fresh)
+	} else {
+		if fresh {
+			kitty.InvalidateTmuxPaneVisibility()
+		}
+		visible = kitty.TmuxPaneVisible()
+	}
+
+	r.mu.Lock()
+	if !visible {
+		r.wasHiddenInTmux = true
+		shouldWatch := !r.watcherRunning && !r.closed
+		if shouldWatch {
+			r.watcherRunning = true
+		}
+		r.mu.Unlock()
+		if shouldWatch {
+			go r.watchTmuxVisibility()
+		}
+		return false
+	}
+	recovered := r.wasHiddenInTmux
+	r.wasHiddenInTmux = false
+	r.mu.Unlock()
+
+	if recovered {
+		r.InvalidateVirtualGrid()
+	}
+	return true
+}
+
+func (r *CoverRenderer) watchTmuxVisibility() {
+	defer func() {
+		r.mu.Lock()
+		r.watcherRunning = false
+		r.mu.Unlock()
+	}()
+	ticker := time.NewTicker(350 * time.Millisecond)
+	defer ticker.Stop()
+	for range ticker.C {
+		r.mu.Lock()
+		if r.closed || !r.wasHiddenInTmux {
+			r.mu.Unlock()
+			return
+		}
+		r.mu.Unlock()
+		if r.checkTmuxPaneVisible(true) {
+			r.triggerRerender()
+			return
+		}
+	}
+}
+
 func appBackgroundColorAndKey(a *model.App) (color.Color, string) {
 	if a == nil || isAppBackgroundTransparent(a) {
 		return nil, "transparent"
@@ -544,31 +681,50 @@ func (r *CoverRenderer) PrepareGridCover(a *model.App, main *model.Main) (GridCo
 
 // PrepareGridCoverWithBounds prepares a grid-resident cover for explicit (coverCol0, cols, rows) bounds.
 func (r *CoverRenderer) PrepareGridCoverWithBounds(a *model.App, coverCol0, cols, rows int) (GridCover, bool) {
+	return r.prepareGridCoverWithBounds(a, coverCol0, cols, rows, false)
+}
+
+// PrepareGridCoverWithBoundsAllowStopped behaves like PrepareGridCoverWithBounds,
+// but continues loading and rendering the current track cover when stopped.
+func (r *CoverRenderer) PrepareGridCoverWithBoundsAllowStopped(a *model.App, coverCol0, cols, rows int) (GridCover, bool) {
+	return r.prepareGridCoverWithBounds(a, coverCol0, cols, rows, true)
+}
+
+func (r *CoverRenderer) prepareGridCoverWithBounds(a *model.App, coverCol0, cols, rows int, allowStopped bool) (GridCover, bool) {
 	if !r.IsEnabled() || !r.protocol().IsGridProtocol() || cols <= 0 || rows <= 0 {
 		return GridCover{}, false
 	}
 
 	playerState := r.state.State()
-	if playerState != types.Playing && playerState != types.Paused {
+	song := r.state.CurSong()
+	hasSong := song.Id != 0 || song.Name != ""
+	if (!allowStopped && playerState != types.Playing && playerState != types.Paused) || !hasSong {
 		r.mu.Lock()
 		oldID := r.activeVirtualID
+		staleID := r.pendingDeleteID
 		r.activeVirtualID = 0
+		r.pendingDeleteID = 0
 		r.gridCacheKey = ""
+		r.gridCols = 0
 		r.gridRows = nil
 		r.currentSongId = 0
 		r.mu.Unlock()
 		if oldID != 0 {
 			r.writeStdout(r.wrapForTmux(kitty.DeleteImage(oldID)))
 		}
+		if staleID != 0 && staleID != oldID {
+			r.writeStdout(r.wrapForTmux(kitty.DeleteImage(staleID)))
+		}
 		return GridCover{}, false
 	}
 
-	song := r.state.CurSong()
-	if song.Id == 0 && song.Name == "" {
-		return GridCover{}, false
-	}
 	picUrl := r.resolveCoverURL(song)
 	if picUrl == "" {
+		if allowStopped {
+			if prev, ok := r.reuseDisplayedGridCover(coverCol0, cols, rows); ok {
+				return prev, true
+			}
+		}
 		return GridCover{}, false
 	}
 
@@ -580,10 +736,12 @@ func (r *CoverRenderer) PrepareGridCoverWithBounds(a *model.App, coverCol0, cols
 	}
 
 	appBg, bgKey := appBackgroundColorAndKey(a)
-	cacheKey := fmt.Sprintf("%d|%s|%d|%d|%s|%s", song.Id, picUrl, cols, rows, proto, bgKey)
+	cacheKey := fmt.Sprintf("%s|%d|%d|%s|%s", picUrl, cols, rows, proto, bgKey)
+
+	paneVisible := r.checkTmuxPaneVisible(false)
 
 	r.mu.Lock()
-	if r.gridCacheKey == cacheKey && len(r.gridRows) == rows {
+	if paneVisible && r.gridCacheKey == cacheKey && len(r.gridRows) == rows {
 		grid := GridCover{
 			Key:      cacheKey,
 			StartCol: coverCol0,
@@ -598,8 +756,11 @@ func (r *CoverRenderer) PrepareGridCoverWithBounds(a *model.App, coverCol0, cols
 	r.mu.Unlock()
 
 	if img, ok := r.imageCache.PeekImage(picUrl, cols, rows); ok {
+		if proto == kitty.ProtocolKitty && !r.checkTmuxPaneVisible(true) {
+			return GridCover{}, false
+		}
 		var newRows []string
-		var newID, oldID uint32
+		var newID, staleID uint32
 		if proto == kitty.ProtocolKitty {
 			newID = kitty.NewImageID()
 			seq, err := kitty.TransmitVirtual(img, cols, rows, newID, r.isTmux())
@@ -608,11 +769,13 @@ func (r *CoverRenderer) PrepareGridCoverWithBounds(a *model.App, coverCol0, cols
 				return GridCover{}, false
 			}
 			r.mu.Lock()
-			oldID = r.activeVirtualID
+			oldID := r.activeVirtualID
+			staleID = r.pendingDeleteID
 			r.activeVirtualID = newID
+			r.pendingDeleteID = oldID
 			r.mu.Unlock()
-			if oldID != 0 && oldID != newID {
-				seq = r.wrapForTmux(kitty.DeleteImage(oldID)) + seq
+			if staleID != 0 && staleID != newID && staleID != oldID {
+				seq = r.wrapForTmux(kitty.DeleteImage(staleID)) + seq
 			}
 			r.writeStdout(seq)
 			newRows = kitty.RenderKittyPlaceholders(newID, cols, rows)
@@ -623,6 +786,7 @@ func (r *CoverRenderer) PrepareGridCoverWithBounds(a *model.App, coverCol0, cols
 		r.mu.Lock()
 		r.currentSongId = song.Id
 		r.gridCacheKey = cacheKey
+		r.gridCols = cols
 		r.gridRows = newRows
 		r.fetchingKey = ""
 		r.mu.Unlock()
@@ -665,7 +829,27 @@ func (r *CoverRenderer) PrepareGridCoverWithBounds(a *model.App, coverCol0, cols
 		}(ctx, song.Id, picUrl, cacheKey, cols, rows)
 	}
 
+	if allowStopped && paneVisible {
+		if prev, ok := r.reuseDisplayedGridCover(coverCol0, cols, rows); ok {
+			return prev, true
+		}
+	}
 	return GridCover{}, false
+}
+
+func (r *CoverRenderer) reuseDisplayedGridCover(coverCol0, cols, rows int) (GridCover, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gridCols != cols || len(r.gridRows) != rows || r.gridCacheKey == "" {
+		return GridCover{}, false
+	}
+	return GridCover{
+		Key:      r.gridCacheKey,
+		StartCol: coverCol0,
+		Cols:     cols,
+		Rows:     rows,
+		RowsText: r.gridRows,
+	}, true
 }
 
 func (r *CoverRenderer) prepareSpinningGridCover(song structs.Song, picUrl string, coverCol0, cols, rows int, playerState types.State) (GridCover, bool) {
@@ -673,9 +857,13 @@ func (r *CoverRenderer) prepareSpinningGridCover(song structs.Song, picUrl strin
 	select {
 	case res := <-r.renderChan:
 		if res.songID == song.Id && res.ok {
-			if res.sequence != "" {
+			seq := res.sequence
+			if seq != "" && playerState != types.Playing {
+				seq += kitty.StopAnimation(res.animID)
+			}
+			if seq != "" {
 				r.mu.Unlock()
-				r.writeStdout(res.sequence)
+				r.writeStdout(seq)
 				r.mu.Lock()
 			}
 			r.currentSongId = res.songID
@@ -683,6 +871,7 @@ func (r *CoverRenderer) prepareSpinningGridCover(song structs.Song, picUrl strin
 			r.activeVirtualID = res.animID
 			r.renderingID = 0
 			r.lastPlayerState = playerState
+			r.gridCols = cols
 			r.gridRows = kitty.RenderKittyPlaceholders(res.animID, cols, rows)
 			r.gridCacheKey = fmt.Sprintf("spin|%d|%d|%d|%d", res.songID, res.animID, cols, rows)
 		} else if r.renderingID == res.songID {
@@ -695,10 +884,10 @@ func (r *CoverRenderer) prepareSpinningGridCover(song structs.Song, picUrl strin
 		id := r.activeVirtualID
 		r.lastPlayerState = playerState
 		r.mu.Unlock()
-		if playerState == types.Paused {
-			r.writeStdout(r.wrapForTmux(kitty.StopAnimation(id)))
-		} else if playerState == types.Playing {
+		if playerState == types.Playing {
 			r.writeStdout(r.wrapForTmux(kitty.StartAnimation(id)))
+		} else {
+			r.writeStdout(r.wrapForTmux(kitty.StopAnimation(id)))
 		}
 		r.mu.Lock()
 	}
@@ -769,6 +958,7 @@ func (r *CoverRenderer) runSpinVirtualWorker(ctx context.Context, song structs.S
 		r.currentSongId = song.Id
 		r.animImageID = animID
 		r.activeVirtualID = animID
+		r.gridCols = cols
 		r.gridRows = kitty.RenderKittyPlaceholders(animID, cols, rows)
 		r.gridCacheKey = fmt.Sprintf("spin|%d|%d|%d|%d", song.Id, animID, cols, rows)
 		r.mu.Unlock()
@@ -1709,6 +1899,11 @@ func renderStaticForAnimation(ctx context.Context, song structs.Song, picUrl str
 // ClearCache clears the image cache.
 func (r *CoverRenderer) ClearCache() {
 	r.imageCache.Clear()
+	r.avatarGridMu.Lock()
+	if r.avatarImageCache != nil {
+		r.avatarImageCache.Clear()
+	}
+	r.avatarGridMu.Unlock()
 	r.mu.Lock()
 	r.cachedSeq = ""
 	r.currentSongId = 0
@@ -1954,9 +2149,12 @@ func (r *CoverRenderer) ClearDisplayed() {
 		r.fetchCancel = nil
 	}
 	virtualID := r.activeVirtualID
+	staleID := r.pendingDeleteID
 	wasRendered := r.imageRendered
 	r.activeVirtualID = 0
+	r.pendingDeleteID = 0
 	r.gridCacheKey = ""
+	r.gridCols = 0
 	r.gridRows = nil
 	r.fetchingKey = ""
 	r.imageRendered = false
@@ -1973,11 +2171,17 @@ func (r *CoverRenderer) ClearDisplayed() {
 	} else if wasRendered && r.protocol() == kitty.ProtocolKitty {
 		r.writeKitty(kitty.DeleteAllImages())
 	}
+	if staleID != 0 && staleID != virtualID {
+		r.writeStdout(r.wrapForTmux(kitty.DeleteImage(staleID)))
+	}
 }
 
 // Close cleans up the cover renderer, clearing any displayed images.
 // This should be called when the application exits.
 func (r *CoverRenderer) Close() {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
 	r.ClearAvatarGrid()
 	if !r.kittySupport {
 		return
@@ -1993,15 +2197,18 @@ func (r *CoverRenderer) Close() {
 		r.fetchCancel = nil
 	}
 	virtualID := r.activeVirtualID
+	staleID := r.pendingDeleteID
 	wasRendered := r.imageRendered
 	startRow, startCol, rows := r.lastStartRow, r.lastStartCol, r.rows
 	r.activeVirtualID = 0
+	r.pendingDeleteID = 0
 	r.gridCacheKey = ""
+	r.gridCols = 0
 	r.gridRows = nil
 	r.fetchingKey = ""
 	r.mu.Unlock()
 
-	if virtualID != 0 {
+	if virtualID != 0 || staleID != 0 {
 		r.writeStdout(r.wrapForTmux(kitty.DeleteAllImages()))
 		time.Sleep(10 * time.Millisecond)
 		r.ClearCache()
@@ -2072,13 +2279,23 @@ type avatarGridEntry struct {
 	rows []string
 }
 
+func (r *CoverRenderer) avatarCache() *kitty.ImageCache {
+	r.avatarGridMu.Lock()
+	defer r.avatarGridMu.Unlock()
+	if r.avatarImageCache == nil {
+		r.avatarImageCache = kitty.NewImageCache(48)
+	}
+	return r.avatarImageCache
+}
+
 // PrepareGridAvatar prepares a small grid-resident avatar (Kitty placeholders
 // or Halfblocks) for comment panels, asynchronously downloading the image if needed.
 func (r *CoverRenderer) PrepareGridAvatar(a *model.App, avatarURL string, cols, rows int) ([]string, bool) {
-	if r == nil || r.imageCache == nil || avatarURL == "" || cols <= 0 || rows <= 0 {
+	if r == nil || avatarURL == "" || cols <= 0 || rows <= 0 {
 		return nil, false
 	}
 
+	avatarCache := r.avatarCache()
 	sizedURL := app.AddResizeParamForPicUrl(avatarURL, 128)
 	proto := r.protocol()
 	if !proto.IsGridProtocol() {
@@ -2087,16 +2304,23 @@ func (r *CoverRenderer) PrepareGridAvatar(a *model.App, avatarURL string, cols, 
 	appBg, bgKey := appBackgroundColorAndKey(a)
 	cacheKey := fmt.Sprintf("%s|%d|%d|%s|%s", sizedURL, cols, rows, proto, bgKey)
 
+	paneVisible := r.checkTmuxPaneVisible(false)
+
 	r.avatarGridMu.Lock()
-	if entry, ok := r.avatarGridCache[cacheKey]; ok && len(entry.rows) == rows {
-		out := entry.rows
-		r.avatarGridMu.Unlock()
-		return out, true
+	if paneVisible {
+		if entry, ok := r.avatarGridCache[cacheKey]; ok && len(entry.rows) == rows {
+			out := entry.rows
+			r.avatarGridMu.Unlock()
+			return out, true
+		}
 	}
 	fetching := r.avatarFetching[cacheKey]
 	r.avatarGridMu.Unlock()
 
-	if img, ok := r.imageCache.PeekImage(sizedURL, cols, rows); ok {
+	if img, ok := avatarCache.PeekImage(sizedURL, cols, rows); ok {
+		if proto == kitty.ProtocolKitty && !r.checkTmuxPaneVisible(false) {
+			return nil, false
+		}
 		var newRows []string
 		var newID uint32
 		if proto == kitty.ProtocolKitty {
@@ -2137,7 +2361,7 @@ func (r *CoverRenderer) PrepareGridAvatar(a *model.App, avatarURL string, cols, 
 			go func(url, key string, c, rw int) {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
-				_, err := r.imageCache.GetImage(ctx, url, c, rw)
+				_, err := avatarCache.GetImage(ctx, url, c, rw)
 				r.avatarGridMu.Lock()
 				delete(r.avatarFetching, key)
 				r.avatarGridMu.Unlock()

@@ -183,3 +183,69 @@ func TestTmuxPaneOffsetEnvMissingRecordsFailure(t *testing.T) {
 		t.Error("expected negative cache to suppress the follow-up query")
 	}
 }
+
+func TestParseTmuxPaneVisible(t *testing.T) {
+	tests := []struct {
+		output  string
+		wantVis bool
+		wantOK  bool
+	}{
+		{"1,1,0,1", true, true},
+		{"1,2,0,0", true, true},
+		{"0,1,0,1", false, true},
+		{"1,0,0,1", false, true},
+		{"1,1,1,0", false, true},
+		{"1,1,1,1", true, true},
+		{"", true, false},
+		{"bad", true, false},
+	}
+	for _, tt := range tests {
+		gotVis, gotOK := parseTmuxPaneVisible(tt.output)
+		if gotVis != tt.wantVis || gotOK != tt.wantOK {
+			t.Errorf("parseTmuxPaneVisible(%q) = (%v, %v), want (%v, %v)", tt.output, gotVis, gotOK, tt.wantVis, tt.wantOK)
+		}
+	}
+}
+
+func TestTmuxPaneVisibleCacheAndInvalidation(t *testing.T) {
+	t.Setenv("TMUX", "/tmp/tmux-test,1,0")
+	t.Setenv("TMUX_PANE", "%1")
+
+	origQuery := tmuxPaneVisibleQuery
+	t.Cleanup(func() {
+		tmuxPaneVisibleQuery = origQuery
+		InvalidateTmuxPaneVisibility()
+	})
+
+	calls := 0
+	current := "0,1,0,1"
+	tmuxPaneVisibleQuery = func(tmuxPane string) (string, error) {
+		calls++
+		return current, nil
+	}
+
+	InvalidateTmuxPaneVisibility()
+	if TmuxPaneVisible() {
+		t.Fatal("expected inactive tmux window to report visible=false")
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+
+	// Subsequent call within TTL uses cache without re-querying.
+	current = "1,1,0,1"
+	if TmuxPaneVisible() {
+		t.Fatal("expected cached visible=false within TTL")
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+
+	InvalidateTmuxPaneVisibility()
+	if !TmuxPaneVisible() {
+		t.Fatal("expected visible=true after invalidation")
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+}

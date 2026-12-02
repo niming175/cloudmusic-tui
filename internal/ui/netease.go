@@ -401,13 +401,6 @@ func (n *Netease) InitHook(_ *model.App) {
 			}
 		}
 
-		// 检查更新
-		if config.Startup.CheckUpdate {
-			if ok, newVersion := version.CheckUpdate(); ok {
-				notify.Notify(newVersionNotifyContent(newVersion))
-			}
-		}
-
 		// 自动播放
 		if config.Autoplay.Enable {
 			autoPlayer := automator.NewAutoPlayer(n.user, n.player, config.Autoplay)

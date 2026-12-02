@@ -26,6 +26,8 @@ const (
 	tmuxPaneOffsetFailTTL = 1 * time.Second
 	// tmuxExecTimeout bounds every `tmux` subprocess invocation.
 	tmuxExecTimeout = 2 * time.Second
+	// tmuxPaneVisibleTTL bounds repeated tmux visibility checks inside render loops.
+	tmuxPaneVisibleTTL = 250 * time.Millisecond
 )
 
 var (
@@ -35,6 +37,15 @@ var (
 	tmuxPaneOffsetCached bool
 	tmuxPaneOffsetAt     time.Time
 	tmuxPaneOffsetFailAt time.Time
+
+	tmuxPaneVisibleMu     sync.Mutex
+	tmuxPaneVisibleCached bool
+	tmuxPaneVisibleVal    bool
+	tmuxPaneVisibleAt     time.Time
+	tmuxPaneVisibleQuery  = func(tmuxPane string) (string, error) {
+		out, err := tmuxExec(context.Background(), "display", "-p", "-t", tmuxPane, "#{window_active},#{session_attached},#{window_zoomed_flag},#{pane_active}")
+		return string(out), err
+	}
 )
 
 // tmuxExec runs `tmux` against the socket reported by $TMUX (the first
@@ -130,6 +141,66 @@ func InvalidateTmuxPaneOffset() {
 	defer tmuxPaneOffsetMu.Unlock()
 	tmuxPaneOffsetCached = false
 	tmuxPaneOffsetFailAt = time.Time{}
+}
+
+// InvalidateTmuxPaneVisibility drops the cached pane visibility state so the
+// next TmuxPaneVisible call queries tmux directly.
+func InvalidateTmuxPaneVisibility() {
+	tmuxPaneVisibleMu.Lock()
+	defer tmuxPaneVisibleMu.Unlock()
+	tmuxPaneVisibleCached = false
+}
+
+// TmuxPaneVisible reports whether the current tmux pane is in an active,
+// attached window (and not occluded by another zoomed pane) so DCS passthrough
+// sequences reach the outer terminal. Fails open (true) outside tmux or when
+// tmux cannot be queried.
+func TmuxPaneVisible() bool {
+	tmuxPaneVisibleMu.Lock()
+	defer tmuxPaneVisibleMu.Unlock()
+
+	now := time.Now()
+	if tmuxPaneVisibleCached && now.Sub(tmuxPaneVisibleAt) < tmuxPaneVisibleTTL {
+		return tmuxPaneVisibleVal
+	}
+
+	if os.Getenv("TMUX") == "" {
+		return true
+	}
+	tmuxPane := os.Getenv("TMUX_PANE")
+	if tmuxPane == "" {
+		return true
+	}
+
+	out, err := tmuxPaneVisibleQuery(tmuxPane)
+	visible := true
+	if err == nil {
+		if parsed, ok := parseTmuxPaneVisible(out); ok {
+			visible = parsed
+		}
+	}
+	tmuxPaneVisibleCached = true
+	tmuxPaneVisibleVal = visible
+	tmuxPaneVisibleAt = now
+	return visible
+}
+
+func parseTmuxPaneVisible(output string) (visible bool, ok bool) {
+	line := strings.TrimSpace(output)
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = line[:i]
+	}
+	parts := strings.Split(line, ",")
+	if len(parts) < 2 {
+		return true, false
+	}
+	windowActive := strings.TrimSpace(parts[0]) == "1"
+	attached, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err != nil {
+		return true, false
+	}
+	zoomedOther := len(parts) >= 4 && strings.TrimSpace(parts[2]) == "1" && strings.TrimSpace(parts[3]) != "1"
+	return windowActive && attached > 0 && !zoomedOther, true
 }
 
 // parseTmuxPaneGeometry parses a

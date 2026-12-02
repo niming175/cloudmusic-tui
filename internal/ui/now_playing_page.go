@@ -18,7 +18,10 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/types"
 )
 
-const ptNowPlaying model.PageType = "now_playing"
+const (
+	ptNowPlaying         model.PageType = "now_playing"
+	nowPlayingLyricLines                = 8
+)
 
 type tickNowPlayingMsg struct{}
 
@@ -77,6 +80,12 @@ func (p *NowPlayingPage) Update(msg tea.Msg, a *model.App) (model.Page, tea.Cmd)
 			p.netease.coverRenderer.Update(m, a)
 		}
 		return p, a.RerenderCmd(true)
+
+	case tea.FocusMsg:
+		if p.netease.coverRenderer != nil {
+			p.netease.coverRenderer.Update(m, a)
+		}
+		return p, a.RerenderCmd(false)
 
 	case tea.KeyPressMsg:
 		if p.netease.eventHandler != nil {
@@ -276,7 +285,7 @@ func (p *NowPlayingPage) View(a *model.App) string {
 	return model.RenderAppBackground(content, w)
 }
 
-func (p *NowPlayingPage) contentContainerBounds(w int) (padLeftCols, padRightCols, containerW int) {
+func (p *NowPlayingPage) contentContainerBounds(w int) (containerStartCol, padLeftCols, padRightCols, containerW int) {
 	cellW := 10
 	if p.netease != nil && p.netease.coverRenderer != nil {
 		cellW, _ = p.netease.coverRenderer.cellPixelSize()
@@ -300,7 +309,8 @@ func (p *NowPlayingPage) contentContainerBounds(w int) (padLeftCols, padRightCol
 			containerW = min(w, max(minUseful, maxCols))
 		}
 	}
-	return padLeftCols, padRightCols, containerW
+	containerStartCol = max(0, (w-containerW)/2)
+	return containerStartCol, padLeftCols, padRightCols, containerW
 }
 
 func (p *NowPlayingPage) contentTopMarginRows() int {
@@ -324,18 +334,20 @@ func (p *NowPlayingPage) renderMiddleSection(a *model.App, _ *model.Main, w, h i
 		minCommentReserve = 4 // 至少为下方评论区预留空间（间隔 + 评论面板）
 	)
 	topMarginRows := p.contentTopMarginRows()
-	padLeftCols, padRightCols, containerW := p.contentContainerBounds(w)
-	coverBaseCol0 := padLeftCols
+	containerStartCol, padLeftCols, padRightCols, containerW := p.contentContainerBounds(w)
+	innerStartCol := containerStartCol + padLeftCols
+	containerEndCol := containerStartCol + containerW
+	coverBaseCol0 := innerStartCol
 
 	var coverCols, coverRows int
 	if p.netease.coverRenderer != nil && p.netease.coverRenderer.IsEnabled() {
-		maxCoverCols := containerW - coverBaseCol0 - coverGap - MinLyricWidth - padRightCols
+		maxCoverCols := containerW - padLeftCols - coverGap - MinLyricWidth - padRightCols
 		coverSpaceH := max(1, h-topMarginRows)
 		if h >= 22 {
 			coverSpaceH = max(MinSpaceHeight, h-topMarginRows-minCommentReserve)
 		}
 		if maxCoverCols > 0 && coverSpaceH >= MinSpaceHeight {
-			coverCols, coverRows = p.netease.coverRenderer.dimensionsForSpaceWithMaxCols(coverSpaceH, maxCoverCols)
+			coverCols, coverRows = p.netease.coverRenderer.fixedSquareDimensionsForSpace(coverSpaceH, maxCoverCols)
 		}
 	}
 
@@ -344,15 +356,19 @@ func (p *NowPlayingPage) renderMiddleSection(a *model.App, _ *model.Main, w, h i
 		coverCol0 = coverBaseCol0
 		rightCol0 = coverCol0 + coverCols + coverGap
 	} else {
-		rightCol0 = padLeftCols
+		rightCol0 = innerStartCol
 	}
-	rightWidth := max(MinLyricWidth, containerW-rightCol0-padRightCols)
+	rightWidth := max(MinLyricWidth, containerEndCol-rightCol0-padRightCols)
 
 	maxRightH := max(1, h-topMarginRows)
 	if h >= 22 {
-		maxRightH = max(14, h-topMarginRows-minCommentReserve)
+		maxRightH = max(nowPlayingCoverRows, h-topMarginRows-minCommentReserve)
 	}
-	rightLines := p.buildRightBlockLines(rightWidth, maxRightH)
+	targetBlockH := coverRows
+	if targetBlockH <= 0 {
+		targetBlockH = min(nowPlayingCoverRows, maxRightH)
+	}
+	rightLines := p.buildRightBlockLines(rightWidth, targetBlockH)
 	rows := make([]string, h)
 	rightTop := min(topMarginRows, max(0, h-1))
 	for i, line := range rightLines {
@@ -378,7 +394,7 @@ func (p *NowPlayingPage) renderMiddleSection(a *model.App, _ *model.Main, w, h i
 	if p.commentPanel != nil && p.netease != nil && p.netease.player != nil {
 		commentTop := topSectionBottom + 1
 		if availRows := h - commentTop; availRows >= commentAvatarRows {
-			commentLines, box := p.commentPanel.renderLines(a, p.netease.player.CurSong(), padLeftCols, containerW-padLeftCols-padRightCols, availRows, p.loadMoreHovered)
+			commentLines, box := p.commentPanel.renderLines(a, p.netease.player.CurSong(), innerStartCol, containerW-padLeftCols-padRightCols, availRows, p.loadMoreHovered)
 			if box.visible {
 				box.y += commentTop
 				p.loadMoreBox = box
@@ -395,7 +411,7 @@ func (p *NowPlayingPage) renderMiddleSection(a *model.App, _ *model.Main, w, h i
 	middle := strings.Join(rows, "\n")
 	if coverCols > 0 && coverRows > 0 && p.netease.coverRenderer != nil {
 		coverTop := min(topMarginRows, max(0, h-coverRows))
-		if gridCover, ok := p.netease.coverRenderer.PrepareGridCoverWithBounds(a, coverCol0, coverCols, coverRows); ok {
+		if gridCover, ok := p.netease.coverRenderer.PrepareGridCoverWithBoundsAllowStopped(a, coverCol0, coverCols, coverRows); ok {
 			middle = overlayGridCover(middle, gridCover, coverTop, h, w)
 		} else {
 			middle = overlayGridCover(middle, buildCoverPlaceholder(coverCol0, coverCols, coverRows), coverTop, h, w)
@@ -441,18 +457,16 @@ func (p *NowPlayingPage) buildRightBlockLines(maxWidth, maxHeight int) []string 
 
 	var lyricLines []string
 	if p.netease.lyricRenderer != nil {
-		lyricLines = p.netease.lyricRenderer.PrepareLinesForWidth(maxWidth, fullLyricLines())
+		lyricLines = p.netease.lyricRenderer.PrepareLinesForWidth(maxWidth, nowPlayingLyricLines)
+	}
+	if len(lyricLines) > maxHeight {
+		lyricLines = lyricLines[:maxHeight]
 	}
 
 	alias := strings.TrimSpace(song.Alias)
-	reservedMetaRows := 1 // album/artist/source line
-	if alias != "" {
-		reservedMetaRows++
-	}
-	if len(lyricLines) > 0 {
-		reservedMetaRows++
-	}
-	maxTitleRows := max(1, maxHeight-reservedMetaRows-len(lyricLines))
+	reservedMetaRows := 2 // subtitle/alias placeholder row + album/artist/source line
+	targetLyricsRows := max(nowPlayingLyricLines, len(lyricLines))
+	maxTitleRows := max(1, maxHeight-reservedMetaRows-targetLyricsRows-1)
 
 	var lines []string
 	if maxHeight >= 12 && maxWidth >= 24 {
@@ -462,6 +476,8 @@ func (p *NowPlayingPage) buildRightBlockLines(maxWidth, maxHeight int) []string 
 	}
 	if alias != "" {
 		lines = append(lines, metaStyle.Render(runewidth.Truncate(alias, maxWidth, "...")))
+	} else {
+		lines = append(lines, "")
 	}
 
 	album := strings.TrimSpace(song.Album.Name)
@@ -477,8 +493,20 @@ func (p *NowPlayingPage) buildRightBlockLines(maxWidth, maxHeight int) []string 
 		metaLine += fmt.Sprintf("  来源：%s", src)
 	}
 	lines = append(lines, metaStyle.Render(runewidth.Truncate(metaLine, maxWidth, "...")))
-	lines = append(lines, "")
-
+	for len(lyricLines) < nowPlayingLyricLines && maxHeight >= nowPlayingLyricLines+len(lines)+1 {
+		lyricLines = append(lyricLines, "")
+	}
+	if len(lines)+len(lyricLines) > maxHeight && len(lyricLines) > 0 {
+		keep := max(0, maxHeight-len(lines))
+		lyricLines = lyricLines[:keep]
+	}
+	gapRows := max(0, maxHeight-len(lines)-len(lyricLines))
+	for range gapRows {
+		lines = append(lines, "")
+	}
 	lines = append(lines, lyricLines...)
+	if len(lines) > maxHeight {
+		lines = lines[:maxHeight]
+	}
 	return lines
 }
