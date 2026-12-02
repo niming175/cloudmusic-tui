@@ -224,6 +224,17 @@ spectrumColorMid = "#FFCC00"
 # 高频颜色（十六进制）
 spectrumColorHigh = "#FF0000"
 
+# tmux 状态栏歌词设置（运行在 tmux 内生效，仅修改运行期状态栏并在退出时还原，不改写 ~/.tmux.conf）
+[main.lyric.tmuxLyrics]
+# 是否在 tmux 任务栏/状态栏显示当前歌词
+enable = false
+# 显示位置："right"(右下角，默认) / "left"(左下角)
+position = "right"
+# 歌词片段最大显示宽度（按终端字符宽度计算，默认 40）
+maxWidth = 40
+# 暂停时是否隐藏歌词并恢复原状态栏
+hideOnPause = true
+
 # Go性能分析工具pprof的相关设置
 [main.pprof]
 # pprof 服务监听的端口，通过 --pprof 命令行选项启用

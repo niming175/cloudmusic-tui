@@ -73,6 +73,7 @@ type Netease struct {
 	themeNotifTimer *time.Timer
 
 	desktopLyrics desktop_lyrics.Controller
+	tmuxLyrics    *tmuxLyricsController
 }
 
 func NewNetease(app *model.App) *Netease {
@@ -99,6 +100,7 @@ func NewNetease(app *model.App) *Netease {
 
 	// Initialize desktop lyrics
 	n.desktopLyrics = desktop_lyrics.NewController(configs.AppConfig.Main.Lyric.DesktopLyrics)
+	n.tmuxLyrics = newTmuxLyricsController(configs.AppConfig.Main.Lyric.TmuxLyrics)
 
 	n.player = NewPlayer(n, n.lyricService)
 
@@ -459,6 +461,9 @@ func (n *Netease) CloseHook(_ *model.App) {
 	if n.desktopLyrics != nil {
 		n.desktopLyrics.Close()
 	}
+	if n.tmuxLyrics != nil {
+		n.tmuxLyrics.Close()
+	}
 
 	if n.coverRenderer != nil {
 		n.coverRenderer.Close()
@@ -480,7 +485,14 @@ func (n *Netease) DesktopLyrics() desktop_lyrics.Controller {
 // Returns the current line, the next line (with word-level data when YRC is available),
 // and the current index.
 func (n *Netease) GetDesktopLyricsLines() (curLine, nextLine desktop_lyrics.LyricLine, currentIndex int) {
-	if n.desktopLyrics == nil || n.lyricService == nil {
+	if n.desktopLyrics == nil {
+		return desktop_lyrics.LyricLine{}, desktop_lyrics.LyricLine{}, -1
+	}
+	return n.currentLyricLines()
+}
+
+func (n *Netease) currentLyricLines() (curLine, nextLine desktop_lyrics.LyricLine, currentIndex int) {
+	if n.lyricService == nil {
 		return desktop_lyrics.LyricLine{}, desktop_lyrics.LyricLine{}, -1
 	}
 

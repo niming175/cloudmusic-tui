@@ -148,6 +148,7 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 			case s := <-p.StateChan():
 				p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 				p.updateDesktopLyrics()
+				p.updateTmuxLyrics()
 				if s != types.Stopped {
 					p.netease.Rerender(false)
 					break
@@ -178,6 +179,7 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 
 				// Update desktop lyrics
 				p.updateDesktopLyrics()
+				p.updateTmuxLyrics()
 
 				if p.renderTicker != nil {
 					select {
@@ -787,4 +789,12 @@ func (p *Player) updateDesktopLyrics() {
 			dl.UpdateRawSamples(provider.RawSamples())
 		}
 	}
+}
+
+func (p *Player) updateTmuxLyrics() {
+	if p.netease == nil || p.netease.tmuxLyrics == nil {
+		return
+	}
+	curLine, _, _ := p.netease.currentLyricLines()
+	p.netease.tmuxLyrics.Update(p.State(), p.CurSong().Name, curLine.Text)
 }

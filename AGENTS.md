@@ -169,7 +169,7 @@ type Player interface {
 
 ### 其他模块
 
-- **歌词**：LRC/YRC 格式，支持 smooth/wave/glow 渲染模式；未匹配的云盘歌曲（含旧播放快照）优先通过云盘歌词接口获取内嵌歌词，失败时回退普通歌曲歌词接口
+- **歌词**：LRC/YRC 格式，支持 smooth/wave/glow 渲染模式；未匹配的云盘歌曲（含旧播放快照）优先通过云盘歌词接口获取内嵌歌词，失败时回退普通歌曲歌词接口；`internal/ui/tmux_lyrics.go` 支持通过 `[main.lyric.tmuxLyrics]`（`enable`/`position`/`maxWidth`/`hideOnPause`，默认关闭）在不修改 `~/.tmux.conf` 的前提下，按所属 tmux session 动态拼接运行期 `status-right`/`status-left`（对 `#` 转义、按行防抖、即时 `refresh-client -S`）并在暂停或 `CloseHook` 退出时自动还原原状态栏。
 - **播放列表**：列表循环/顺序/单曲循环/随机/无限随机/智能心动模式
 - **歌单详情**：`FetchSongsOfPlaylist` 走 eapi `/api/v6/playlist/detail`。接口带回曲目时直接使用；只返回歌曲 ID 时按 ID 分批补全。响应缺少业务码或 `playlist` 对象时视为失败，歌单菜单提示「加载歌单失败」且不进入空白页。
 - **远程控制**：MPRIS(linux)、Now Playing(macOS)、System Media(Windows)。macOS 侧 `internal/macdriver/mediaplayer` 与 `internal/macdriver/cocoa/unnotifications.go` 的框架加载（Dlopen）失败不 panic 静默降级：MediaPlayer.framework 需 macOS 10.12.2+、UserNotifications.framework 需 10.14+，旧系统上 class 查找得 nil、objc 消息发送安全返回 0，对应功能（Now Playing 远程控制/系统通知）自动禁用而不影响主应用启动

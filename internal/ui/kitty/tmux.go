@@ -48,6 +48,12 @@ var (
 	}
 )
 
+// RunTmuxCommand executes a tmux subcommand against the active $TMUX socket
+// using tmuxExecTimeout.
+func RunTmuxCommand(ctx context.Context, args ...string) ([]byte, error) {
+	return tmuxExec(ctx, args...)
+}
+
 // tmuxExec runs `tmux` against the socket reported by $TMUX (the first
 // comma-separated field of "socket_path,pid,session_id"; the default socket
 // is used when $TMUX is empty or malformed) with a tmuxExecTimeout context

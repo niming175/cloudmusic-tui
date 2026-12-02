@@ -103,6 +103,7 @@ func (p *Player) commitGaplessTransition(transition player.GaplessTransition) {
 	p.LocatePlayingSong()
 	p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 	p.updateDesktopLyrics()
+	p.updateTmuxLyrics()
 	p.netease.Rerender(false)
 }
 

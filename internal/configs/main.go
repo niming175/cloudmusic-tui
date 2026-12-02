@@ -209,6 +209,34 @@ type LyricConfig struct {
 	Cover CoverConfig `koanf:"cover"`
 	// 桌面歌词设置
 	DesktopLyrics DesktopLyricsConfig `koanf:"desktopLyrics"`
+	// tmux 状态栏歌词设置
+	TmuxLyrics TmuxLyricsConfig `koanf:"tmuxLyrics"`
+}
+
+// TmuxLyricsConfig tmux 状态栏歌词设置（不修改 ~/.tmux.conf，运行期动态接管并在退出时还原）
+type TmuxLyricsConfig struct {
+	// 是否启用 tmux 状态栏歌词
+	Enable bool `koanf:"enable"`
+	// 显示位置："right"(默认，status-right) / "left"(status-left)
+	Position string `koanf:"position"`
+	// 歌词片段最大显示字符宽度（<= 0 时使用默认值 40）
+	MaxWidth int `koanf:"maxWidth"`
+	// 暂停时隐藏状态栏歌词并恢复原状态栏
+	HideOnPause bool `koanf:"hideOnPause"`
+}
+
+func (c TmuxLyricsConfig) EffectivePosition() string {
+	if c.Position == "left" {
+		return "left"
+	}
+	return "right"
+}
+
+func (c TmuxLyricsConfig) EffectiveMaxWidth() int {
+	if c.MaxWidth <= 0 {
+		return 40
+	}
+	return c.MaxWidth
 }
 
 // EffectiveLines 返回有效的终端歌词显示行数（未配置或 <= 0 时默认 5）。
