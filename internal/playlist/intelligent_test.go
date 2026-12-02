@@ -191,3 +191,24 @@ func TestIntelligentPlayMode_OnPlaylistChanged(t *testing.T) {
 		t.Errorf("Expected currentIndex to remain 1, got %d", mode.currentIndex)
 	}
 }
+
+func TestPlaylistManagerSupportedPlayModesOrder(t *testing.T) {
+	pm := NewPlaylistManager()
+	modes := pm.SupportedPlayModes()
+	want := []types.Mode{
+		types.PmListLoop,
+		types.PmOrdered,
+		types.PmSingleLoop,
+		types.PmListRandom,
+		types.PmInfRandom,
+		types.PmIntelligent,
+	}
+	if len(modes) != len(want) {
+		t.Fatalf("SupportedPlayModes len = %d, want %d (%v)", len(modes), len(want), modes)
+	}
+	for i := range want {
+		if modes[i] != want[i] {
+			t.Fatalf("SupportedPlayModes[%d] = %v, want %v (full=%v)", i, modes[i], want[i], modes)
+		}
+	}
+}

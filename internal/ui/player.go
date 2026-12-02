@@ -3,12 +3,16 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anhoder/foxful-cli/model"
+	"github.com/buger/jsonparser"
 	"github.com/go-musicfox/netease-music/service"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
@@ -22,6 +26,7 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/types"
 	"github.com/go-musicfox/go-musicfox/utils/errorx"
 	"github.com/go-musicfox/go-musicfox/utils/netease"
+	"github.com/go-musicfox/go-musicfox/utils/notify"
 	_struct "github.com/go-musicfox/go-musicfox/utils/struct"
 )
 
@@ -71,12 +76,16 @@ type Player struct {
 	netease *Netease
 	cancel  context.CancelFunc
 
-	playlistUpdateAt time.Time                // 播放列表更新时间
-	playlistManager  playlist.PlaylistManager // 播放列表管理器
-	lastMode         types.Mode
-	playingMenuKey   string // 正在播放的菜单Key
-	playingMenu      Menu
-	playingSource    string // 播放来源名称（歌单/菜单标题）
+	playlistUpdateAt  time.Time                // 播放列表更新时间
+	playlistManager   playlist.PlaylistManager // 播放列表管理器
+	lastMode          types.Mode
+	playingMenuKey    string // 正在播放的菜单Key
+	playingMenu       Menu
+	playingSource     string // 播放来源名称（歌单/菜单标题）
+	playingPlaylistID int64
+	intelGen          atomic.Uint64
+	fetchIntelSongsFn func(songID, playlistID int64) ([]structs.Song, error)
+	resolveLikedPIDFn func() int64
 
 	lyricService *lyric.Service
 
@@ -87,6 +96,9 @@ type Player struct {
 	gaplessPending  int64
 	gaplessLoading  bool
 	gaplessTriedFor int64
+
+	muted         bool
+	preMuteVolume int
 
 	renderTicker *tickerByPlayer // renderTicker 用于渲染
 
@@ -411,6 +423,12 @@ func (p *Player) NextSong(manual bool) {
 	// 尝试获取下一首歌曲
 	song, err := p.playlistManager.NextSong(manual)
 	if err != nil {
+		if p.Mode() == types.PmIntelligent && errors.Is(err, playlist.ErrNoNextSong) && p.appendIntelligentRecommendations() {
+			if song, err = p.playlistManager.NextSong(manual); err == nil {
+				p.PlaySong(song, DurationNext)
+				return
+			}
+		}
 		slog.Error("Get next song error", slog.Any("err", err), slog.String("play_mode", p.playlistManager.GetPlayModeName()))
 		return
 	}
@@ -444,8 +462,10 @@ func (p *Player) PreviousSong(manual bool) {
 
 func (p *Player) Seek(duration time.Duration) {
 	p.Player.Seek(duration)
-	p.stateHandler.SetPlayingInfo(p.PlayingInfo())
-	p.stateHandler.EmitSeeked(duration)
+	if p.stateHandler != nil {
+		p.stateHandler.SetPlayingInfo(p.PlayingInfo())
+		p.stateHandler.EmitSeeked(duration)
+	}
 }
 
 // SetMode 设置播放模式
@@ -458,14 +478,21 @@ func (p *Player) SetMode(playMode types.Mode) {
 	// 直接使用PlaylistManager设置播放模式
 	_ = p.playlistManager.SetPlayMode(playMode)
 
+	if storage.DBManager == nil {
+		return
+	}
 	table := storage.NewTable()
 	_ = table.SetByKVModel(storage.PlayMode{}, playMode)
 }
 
 // SwitchMode 顺序切换播放模式
 func (p *Player) SwitchMode() {
+	p.intelGen.Add(1)
 	mode := p.Mode()
 	supportedModes := p.playlistManager.SupportedPlayModes()
+	if len(supportedModes) == 0 {
+		return
+	}
 	index := 0
 	for i, m := range supportedModes {
 		if mode != m {
@@ -474,19 +501,192 @@ func (p *Player) SwitchMode() {
 		index = i + 1
 		break
 	}
+	if index >= len(supportedModes) {
+		index = 0
+	}
 
-	for {
+	next := supportedModes[index]
+	if next == types.PmIntelligent {
+		if p.activateIntelligentFromCurrent(mode) {
+			return
+		}
+		index++
 		if index >= len(supportedModes) {
 			index = 0
 		}
-		if supportedModes[index] == types.PmIntelligent {
-			index++
-			continue
-		}
-		break
+		next = supportedModes[index]
 	}
 
-	p.SetMode(supportedModes[index])
+	p.SetMode(next)
+}
+
+func (p *Player) activateIntelligentFromCurrent(prevMode types.Mode) bool {
+	if p.fetchIntelSongsFn == nil && (p.netease == nil || _struct.CheckUserInfo(p.netease.user) == _struct.NeedLogin) {
+		notify.Notify(notify.NotifyContent{
+			Title: "心动模式",
+			Text:  "心动模式需要先登录网易云账号",
+			Level: notify.ToastWarning,
+		})
+		return false
+	}
+
+	seedSong := p.CurSong()
+	var playlistID int64
+	if p.netease != nil && p.netease.App != nil {
+		if main := p.netease.MustMain(); main != nil {
+			if pdm, ok := main.CurMenu().(*PlaylistDetailMenu); ok {
+				playlistID = pdm.playlistId
+				if seedSong.Id <= 0 {
+					idx := pdm.RealDataIndex(main.SelectedIndex())
+					if idx >= 0 && idx < len(pdm.songs) {
+						seedSong = pdm.songs[idx]
+					}
+				}
+			}
+		}
+	}
+	if seedSong.Id <= 0 {
+		notify.Notify(notify.NotifyContent{
+			Title: "心动模式",
+			Text:  "请先播放或选择一首歌曲",
+			Level: notify.ToastWarning,
+		})
+		return false
+	}
+	if playlistID <= 0 {
+		playlistID = p.playingPlaylistID
+	}
+
+	gen := p.intelGen.Load()
+	p.SetMode(types.PmIntelligent)
+	p.playingMenuKey = "Intelligent"
+	p.SetPlayingSource("心动模式")
+
+	runFetch := func() {
+		if playlistID <= 0 {
+			playlistID = p.resolveSeedPlaylistID()
+		}
+		songs, err := p.fetchIntelligentSongs(seedSong.Id, playlistID)
+		if gen != p.intelGen.Load() || p.Mode() != types.PmIntelligent {
+			return
+		}
+		if err != nil || len(songs) == 0 {
+			p.SetMode(prevMode)
+			notify.Notify(notify.NotifyContent{
+				Title: "心动模式",
+				Text:  "获取心动推荐失败",
+				Level: notify.ToastWarning,
+			})
+			if p.netease != nil && p.netease.App != nil {
+				p.netease.Rerender(false)
+			}
+			return
+		}
+
+		queue := append([]structs.Song{seedSong}, filterUniqueSongs(songs, []structs.Song{seedSong})...)
+		curPlaying := p.CurSong()
+		state := p.State()
+		_ = p.playlistManager.Initialize(0, queue)
+		p.playlistUpdateAt = time.Now()
+		p.playingPlaylistID = playlistID
+		if (state != types.Playing && state != types.Paused) || curPlaying.Id != seedSong.Id {
+			p.PlaySong(seedSong, DurationNext)
+		}
+		if p.netease != nil && p.netease.App != nil {
+			p.netease.Rerender(false)
+		}
+	}
+
+	if p.fetchIntelSongsFn != nil {
+		go runFetch()
+	} else {
+		errorx.Go(runFetch, true)
+	}
+	return true
+}
+
+func (p *Player) resolveSeedPlaylistID() int64 {
+	if p.playingPlaylistID > 0 {
+		return p.playingPlaylistID
+	}
+	if p.resolveLikedPIDFn != nil {
+		return p.resolveLikedPIDFn()
+	}
+	if p.netease == nil || p.netease.user == nil {
+		return 0
+	}
+	if p.netease.user.MyLikePlaylistID > 0 {
+		return p.netease.user.MyLikePlaylistID
+	}
+	svc := service.UserPlaylistService{
+		Uid:    strconv.FormatInt(p.netease.user.UserId, 10),
+		Limit:  "1",
+		Offset: "0",
+	}
+	code, resp := svc.UserPlaylist()
+	if code == 200 {
+		if id, err := jsonparser.GetInt(resp, "playlist", "[0]", "id"); err == nil && id > 0 {
+			p.netease.user.MyLikePlaylistID = id
+			return id
+		}
+	}
+	return 0
+}
+
+func (p *Player) fetchIntelligentSongs(seedSongID, playlistID int64) ([]structs.Song, error) {
+	if p.fetchIntelSongsFn != nil {
+		return p.fetchIntelSongsFn(seedSongID, playlistID)
+	}
+	intelligenceService := service.PlaymodeIntelligenceListService{
+		SongId:       strconv.FormatInt(seedSongID, 10),
+		PlaylistId:   strconv.FormatInt(playlistID, 10),
+		StartMusicId: strconv.FormatInt(seedSongID, 10),
+	}
+	code, response := intelligenceService.PlaymodeIntelligenceList()
+	if _struct.CheckCode(code) != _struct.Success {
+		return nil, fmt.Errorf("intelligence api code %.0f", code)
+	}
+	return _struct.GetIntelligenceSongs(response), nil
+}
+
+func (p *Player) appendIntelligentRecommendations() bool {
+	cur := p.CurSong()
+	if cur.Id <= 0 {
+		return false
+	}
+	playlistID := p.resolveSeedPlaylistID()
+	songs, err := p.fetchIntelligentSongs(cur.Id, playlistID)
+	if err != nil || len(songs) == 0 {
+		return false
+	}
+	existing := p.Playlist()
+	extra := filterUniqueSongs(songs, existing)
+	if len(extra) == 0 {
+		return false
+	}
+	_ = p.playlistManager.Initialize(p.CurSongIndex(), append(append([]structs.Song(nil), existing...), extra...))
+	p.playlistUpdateAt = time.Now()
+	return true
+}
+
+func filterUniqueSongs(candidates, existing []structs.Song) []structs.Song {
+	seen := make(map[int64]struct{}, len(existing))
+	for _, s := range existing {
+		if s.Id > 0 {
+			seen[s.Id] = struct{}{}
+		}
+	}
+	out := make([]structs.Song, 0, len(candidates))
+	for _, s := range candidates {
+		if s.Id > 0 {
+			if _, ok := seen[s.Id]; ok {
+				continue
+			}
+			seen[s.Id] = struct{}{}
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // toggleShuffle toggles between shuffle on (PmListRandom) and shuffle off (PmListLoop)
@@ -643,31 +843,74 @@ func (p *Player) Intelligence(appendMode bool) model.Page {
 }
 
 func (p *Player) UpVolume() {
+	p.muted = false
 	p.Player.UpVolume()
-
-	if v, ok := p.Player.(storage.VolumeStorable); ok {
-		table := storage.NewTable()
-		_ = table.SetByKVModel(storage.Volume{}, v.Volume())
+	p.persistCurrentVolume()
+	if p.stateHandler != nil {
+		p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 	}
-
-	p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 }
 
 func (p *Player) DownVolume() {
 	p.Player.DownVolume()
+	p.persistCurrentVolume()
+	if p.stateHandler != nil {
+		p.stateHandler.SetPlayingInfo(p.PlayingInfo())
+	}
+}
 
+func (p *Player) SetVolume(volume int) {
+	if volume > 0 {
+		p.muted = false
+	}
+	p.Player.SetVolume(volume)
+
+	if p.stateHandler != nil {
+		p.stateHandler.SetPlayingInfo(p.PlayingInfo())
+	}
+}
+
+// IsMuted returns whether the player is currently muted.
+func (p *Player) IsMuted() bool {
+	if p == nil || p.Player == nil {
+		return false
+	}
+	return p.muted || p.Volume() <= 0
+}
+
+// ToggleMute switches between muted and unmuted, remembering the prior volume.
+func (p *Player) ToggleMute() {
+	if p == nil || p.Player == nil {
+		return
+	}
+	if p.IsMuted() {
+		restore := p.preMuteVolume
+		if restore <= 0 {
+			restore = 50
+		}
+		p.muted = false
+		p.SetVolume(restore)
+		p.persistCurrentVolume()
+		return
+	}
+	if cur := p.Volume(); cur > 0 {
+		p.preMuteVolume = cur
+	} else if p.preMuteVolume <= 0 {
+		p.preMuteVolume = 50
+	}
+	p.muted = true
+	p.SetVolume(0)
+	p.persistCurrentVolume()
+}
+
+func (p *Player) persistCurrentVolume() {
+	if storage.DBManager == nil {
+		return
+	}
 	if v, ok := p.Player.(storage.VolumeStorable); ok {
 		table := storage.NewTable()
 		_ = table.SetByKVModel(storage.Volume{}, v.Volume())
 	}
-
-	p.stateHandler.SetPlayingInfo(p.PlayingInfo())
-}
-
-func (p *Player) SetVolume(volume int) {
-	p.Player.SetVolume(volume)
-
-	p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 }
 
 func (p *Player) handleControlSignal(signal CtrlSignal) {

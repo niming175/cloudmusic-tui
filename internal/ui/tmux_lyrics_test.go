@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
+	"github.com/anhoder/foxful-cli/style"
+
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/types"
 )
@@ -128,6 +131,12 @@ func TestTmuxLyricsDisabledOrOutsideTmuxIsNoop(t *testing.T) {
 }
 
 func TestTmuxLyricsRightUpdatesEscapesAndRestoresGlobalFallback(t *testing.T) {
+	prevSS := style.CurrentStyleSet()
+	t.Cleanup(func() { style.SetStyleSet(prevSS) })
+	th1 := style.DefaultTheme()
+	th1.Primary = lipgloss.Color("#EA403F")
+	style.SetStyleSet(style.NewStyleSet(th1))
+
 	srv := newFakeTmuxServer("$3")
 	ctrl := newTmuxLyricsControllerWithDeps(configs.TmuxLyricsConfig{
 		Enable:      true,
@@ -149,17 +158,29 @@ func TestTmuxLyricsRightUpdatesEscapesAndRestoresGlobalFallback(t *testing.T) {
 	gotLen := srv.sessionOptions["status-right-length"]
 	srv.mu.Unlock()
 
-	if !strings.HasPrefix(gotRight, "♪ ##(echo evil) 第一行 · 第二行") || !strings.HasSuffix(gotRight, " %H:%M") {
-		t.Fatalf("status-right = %q, want escaped lyric prepended to %%H:%%M", gotRight)
+	wantPrefix := "#[fg=#EA403F]##(echo evil) 第一行 · 第二行#[fg=default]"
+	if !strings.HasPrefix(gotRight, wantPrefix) || !strings.HasSuffix(gotRight, " %H:%M") {
+		t.Fatalf("status-right = %q, want theme-colored escaped lyric (%q) prepended to %%H:%%M", gotRight, wantPrefix)
 	}
-	if strings.Contains(gotRight, " #(echo") || strings.Contains(gotRight, "\n") {
-		t.Fatalf("status-right must escape '#' and strip newlines: %q", gotRight)
+	if strings.Contains(gotRight, "♪") || strings.Contains(gotRight, " #(echo") || strings.Contains(gotRight, "\n") {
+		t.Fatalf("status-right must omit music symbol, escape '#', and strip newlines: %q", gotRight)
 	}
-	if gotLen == "" || gotLen == "40" {
-		t.Fatalf("expected status-right-length expanded beyond 40, got %q", gotLen)
+	if gotLen != "70" {
+		t.Fatalf("expected status-right-length = 70 (40 + 28 + 2, ignoring format tags), got %q", gotLen)
 	}
 
-	// Identical lyric updates should be debounced without running tmux again.
+	// Switching active theme updates the tmux foreground color immediately.
+	th2 := style.DefaultTheme()
+	th2.Primary = lipgloss.Color("#58A6FF")
+	style.SetStyleSet(style.NewStyleSet(th2))
+	ctrl.Update(types.Playing, "Track", "#(echo evil) 第一行\n第二行")
+	waitForCondition(t, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return strings.Contains(srv.sessionOptions["status-right"], "#[fg=#58A6FF]")
+	})
+
+	// Identical lyric & theme updates should be debounced without running tmux again.
 	beforeCount := srv.callCount("set-option")
 	ctrl.Update(types.Playing, "Track", "#(echo evil) 第一行\n第二行")
 	ctrl.Update(types.Playing, "Track", "#(echo evil) 第一行\n第二行")
@@ -203,15 +224,15 @@ func TestTmuxLyricsLeftRestoresExistingSessionOptionOnClose(t *testing.T) {
 	waitForCondition(t, func() bool {
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
-		return strings.Contains(srv.sessionOptions["status-left"], "♪ Falling")
+		return strings.Contains(srv.sessionOptions["status-left"], "Falling") && !strings.Contains(srv.sessionOptions["status-left"], "♪")
 	})
 
-	// Paused with HideOnPause=false keeps pause marker cleanly.
+	// Paused with HideOnPause=false keeps clean lyric text without symbols.
 	ctrl.Update(types.Paused, "Falling Back Song Name", "Paused Lyric")
 	waitForCondition(t, func() bool {
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
-		return strings.Contains(srv.sessionOptions["status-left"], "❚❚ Paused Lyric")
+		return strings.Contains(srv.sessionOptions["status-left"], "Paused Lyric") && !strings.Contains(srv.sessionOptions["status-left"], "❚❚")
 	})
 
 	ctrl.Close()

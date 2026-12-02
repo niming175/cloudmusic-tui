@@ -16,24 +16,40 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/structs"
 	"github.com/go-musicfox/go-musicfox/internal/types"
 	"github.com/go-musicfox/go-musicfox/utils/likelist"
+	"github.com/go-musicfox/netease-music/service"
 )
+
+type footerHitBox struct {
+	row      int
+	startCol int
+	endCol   int
+	element  PlaybarElement
+}
+
+type muteStateProvider interface {
+	IsMuted() bool
+}
 
 // SongInfoRenderer is a dedicated UI component for rendering the current song's information.
 type SongInfoRenderer struct {
 	netease *Netease
 	state   playerRendererState
 
-	cachedView     string
-	cachedLines    int
-	cachedSongId   int64
-	cachedState    types.State
-	cachedVolume   int
-	cachedMode     types.Mode
-	cachedLike     bool
-	cachedWidth    int
-	cachedCentered bool
-	cachedHover    PlaybarElement
-	cachedStyleGen uint64
+	cachedView        string
+	cachedLines       int
+	cachedSongId      int64
+	cachedPassedSec   int
+	cachedDurationSec int
+	cachedState       types.State
+	cachedVolume      int
+	cachedMuted       bool
+	cachedMode        types.Mode
+	cachedQuality     service.SongQualityLevel
+	cachedLike        bool
+	cachedWidth       int
+	cachedHover       PlaybarElement
+	cachedStyleGen    uint64
+	hitBoxes          []footerHitBox
 }
 
 // NewSongInfoRenderer creates a new song info renderer component.
@@ -47,15 +63,42 @@ func NewSongInfoRenderer(netease *Netease, state playerRendererState) *SongInfoR
 // Update handles UI messages.
 func (r *SongInfoRenderer) Update(msg tea.Msg, a *model.App) {}
 
+// ModeBounds returns the horizontal [startCol, endCol) range of the "[mode]"
+// badge from the last rendered SongInfo row.
+func (r *SongInfoRenderer) ModeBounds() (startCol, endCol int, ok bool) {
+	if r == nil {
+		return 0, 0, false
+	}
+	for _, box := range r.hitBoxes {
+		if box.element == PlaybarElementMode && box.endCol > box.startCol {
+			return box.startCol, box.endCol, true
+		}
+	}
+	return 0, 0, false
+}
+
+// HitTest returns the interactive footer element at (row, col), where row is
+// 0-based relative to the first content row of the footer.
+func (r *SongInfoRenderer) HitTest(row, col int) PlaybarElement {
+	if r == nil {
+		return PlaybarElementNone
+	}
+	for _, box := range r.hitBoxes {
+		if box.row == row && col >= box.startCol && col < box.endCol {
+			return box.element
+		}
+	}
+	return PlaybarElementNone
+}
+
 // View renders the song information component.
 func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, lines int) {
-	// Every part of the song view is expressed as a segment: unformatted text followed by a color specification
-	// This makes computing the total length of the song view easier
 	type Segment struct {
 		text      string
 		color     color.Color
 		underline bool
 		bold      bool
+		element   PlaybarElement
 	}
 
 	var (
@@ -63,49 +106,55 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		state          = r.state.State()
 		volume         = r.state.Volume()
 		mode           = r.state.Mode()
+		passedSec      = int(r.state.PassedTime().Seconds())
+		durationSec    = int(song.Duration.Seconds())
 		width          = r.netease.WindowWidth()
-		centered       = main.CenterEverything()
 		hoveredElement = r.netease.playbarHoveredElement
+		quality        = service.Standard
 	)
+	if configs.AppConfig != nil && configs.AppConfig.Player.SongLevel.IsValid() {
+		quality = configs.AppConfig.Player.SongLevel
+	}
+	muted := volume <= 0
+	if mp, ok := r.state.(muteStateProvider); ok {
+		muted = mp.IsMuted()
+	}
+
+	if width <= 0 {
+		return "", SongInfoLines
+	}
 
 	var isLike bool
 	if song.Id > 0 {
 		isLike = likelist.IsLikeSong(song.Id)
 	}
 
-	// Output caching: skip full rebuild when nothing changed. styleGen guards
-	// against replaying stale-colored output after a theme switch.
+	// Output caching: skip full rebuild when nothing changed.
 	styleGen := style.StyleGeneration()
-	if song.Id == r.cachedSongId && state == r.cachedState && volume == r.cachedVolume &&
-		mode == r.cachedMode && isLike == r.cachedLike && width == r.cachedWidth &&
-		centered == r.cachedCentered && hoveredElement == r.cachedHover &&
-		styleGen == r.cachedStyleGen {
+	if song.Id == r.cachedSongId && passedSec == r.cachedPassedSec && durationSec == r.cachedDurationSec &&
+		state == r.cachedState && volume == r.cachedVolume && muted == r.cachedMuted &&
+		mode == r.cachedMode && quality == r.cachedQuality && isLike == r.cachedLike &&
+		width == r.cachedWidth && hoveredElement == r.cachedHover &&
+		styleGen == r.cachedStyleGen && r.cachedView != "" {
 		return r.cachedView, r.cachedLines
 	}
 
 	var (
-		builder  strings.Builder
-		segments []Segment
-		appColors = configs.GetCurrentAppColors()
-		artistColor = configs.SafeGetForeground(appColors.PlaybarArtist, configs.PlaybarArtistColor)
-		modeColor   = configs.SafeGetForeground(appColors.PlaybarMode, configs.PlaybarModeColor)
-		volumeColor = configs.SafeGetForeground(appColors.PlaybarVolume, configs.PlaybarVolumeColor)
-		playingColor = configs.SafeGetForeground(appColors.PlaybarPlaying, configs.PlaybarPlayingColor)
-		pausedColor  = configs.SafeGetForeground(appColors.PlaybarPaused, configs.PlaybarPausedColor)
+		appColors         = configs.GetCurrentAppColors()
+		artistColor       = configs.SafeGetForeground(appColors.PlaybarArtist, configs.PlaybarArtistColor)
+		modeColor         = configs.SafeGetForeground(appColors.PlaybarMode, configs.PlaybarModeColor)
+		volumeColor       = configs.SafeGetForeground(appColors.PlaybarVolume, configs.PlaybarVolumeColor)
+		playingColor      = configs.SafeGetForeground(appColors.PlaybarPlaying, configs.PlaybarPlayingColor)
+		pausedColor       = configs.SafeGetForeground(appColors.PlaybarPaused, configs.PlaybarPausedColor)
 		heartLikedColor   = configs.SafeGetForeground(appColors.PlaybarHeartLiked, configs.PlaybarHeartLikedColor)
 		heartUnlikedColor = configs.SafeGetForeground(appColors.PlaybarHeartUnliked, configs.PlaybarHeartUnlikedColor)
+		primaryColor      = util.GetPrimaryColor()
+		mutedColor        = style.CurrentStyleSet().Muted.GetForeground()
 	)
+	if mutedColor == nil {
+		mutedColor = artistColor
+	}
 
-	// Helper for adding a new segment
-	addSegment := func(text string, color color.Color, underline, bold bool) {
-		segments = append(segments, Segment{text, color, underline, bold})
-	}
-	// Helper for adding text whose color we don't care about
-	addText := func(text string) {
-		segments = append(segments, Segment{text, artistColor, false, false})
-	}
-	// Resolve the background once: the app background paints text glyph cells so
-	// they never reveal content drawn beneath the TUI. nil leaves it transparent.
 	segmentBg := configs.ResolveBackground(nil)
 	renderSegment := func(segment Segment) string {
 		s := lipgloss.NewStyle().
@@ -117,133 +166,248 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		}
 		return s.Render(segment.text)
 	}
-
-	if main.MenuStartColumn()-MenuArrowWidth > 0 {
-		if !main.CenterEverything() {
-			// Store plain spaces (not pre-rendered); renderSegment paints them with
-			// segmentBg. Pre-rendering here would make runewidth.StringWidth count the
-			// ANSI escape bytes, inflating totalWidth and shrinking the trailing fill.
-			addSegment(strings.Repeat(" ", main.MenuStartColumn()-MenuArrowWidth), artistColor, false, false)
+	fillSpaces := func(count int) string {
+		if count <= 0 {
+			return ""
 		}
-		{
-			msg := r.state.Mode().Name()
-			c := modeColor
-			modeBold := hoveredElement == PlaybarElementMode
-			if modeBold {
-				c = util.GetPrimaryColor()
+		return style.CurrentStyleSet().AppBackground.Render(strings.Repeat(" ", count))
+	}
+	segmentsWidth := func(segs []Segment) int {
+		total := 0
+		for _, seg := range segs {
+			total += runewidth.StringWidth(seg.text)
+		}
+		return total
+	}
+	fitSegments := func(segs []Segment, maxW int) []Segment {
+		if maxW <= 0 {
+			return nil
+		}
+		used := 0
+		out := make([]Segment, 0, len(segs))
+		for _, seg := range segs {
+			if seg.text == "" {
+				continue
 			}
-			addSegment(fmt.Sprintf("[%s] ", msg), c, false, modeBold)
+			remain := maxW - used
+			if remain <= 0 {
+				break
+			}
+			w := runewidth.StringWidth(seg.text)
+			if w > remain {
+				seg.text = truncateWithEllipsis(seg.text, remain)
+				w = runewidth.StringWidth(seg.text)
+			}
+			if w > 0 {
+				out = append(out, seg)
+				used += w
+			}
 		}
-		addSegment(fmt.Sprintf("%d%% ", r.state.Volume()), volumeColor, false, false)
-	}
-	if r.state.State() == types.Playing {
-		c := playingColor
-		stateBold := hoveredElement == PlaybarElementState
-		if stateBold {
-			c = util.GetPrimaryColor()
-		}
-		addSegment("♫ ♪ ♫ ♪ ", c, false, stateBold)
-	} else {
-		c := pausedColor
-		stateBold := hoveredElement == PlaybarElementState
-		if stateBold {
-			c = util.GetPrimaryColor()
-		}
-		addSegment("_ z Z Z ", c, false, stateBold)
+		return out
 	}
 
-	if song.Id > 0 {
-		var icolor color.Color
-		if isLike {
-			icolor = heartLikedColor
+	leftMax := width / 3
+	centerMax := width / 3
+	rightMax := width - leftMax - centerMax
+
+	hasSong := song.Id > 0 || r.state.CurSongIndex() < len(r.state.Playlist())
+
+	// ---- Row 0: Left = Heart + SongName | Center = Controls | Right = Quality + Mute ----
+	var leftRow0 []Segment
+	if hasSong {
+		if song.Id > 0 {
+			heartColor := heartUnlikedColor
+			if isLike {
+				heartColor = heartLikedColor
+			}
+			heartBold := hoveredElement == PlaybarElementHeart
+			if heartBold && !isLike {
+				heartColor = primaryColor
+			}
+			leftRow0 = append(leftRow0,
+				Segment{text: "♥", color: heartColor, bold: heartBold, element: PlaybarElementHeart},
+				Segment{text: " ", color: artistColor},
+			)
+		}
+		songColor := primaryColor
+		songBold := hoveredElement == PlaybarElementSongName
+		leftRow0 = append(leftRow0, Segment{
+			text:    song.Name,
+			color:   songColor,
+			bold:    songBold,
+			element: PlaybarElementSongName,
+		})
+	}
+	leftRow0 = fitSegments(leftRow0, leftMax)
+
+	modeText := fmt.Sprintf("[%s]", mode.Name())
+	modeFg := modeColor
+	if hoveredElement == PlaybarElementMode {
+		modeFg = primaryColor
+	}
+	prevFg := artistColor
+	if hoveredElement == PlaybarElementPrev {
+		prevFg = primaryColor
+	}
+	stateText := "▶"
+	stateFg := pausedColor
+	if state == types.Playing {
+		stateText = "❚❚"
+		stateFg = playingColor
+	}
+	if hoveredElement == PlaybarElementState {
+		stateFg = primaryColor
+	}
+	nextFg := artistColor
+	if hoveredElement == PlaybarElementNext {
+		nextFg = primaryColor
+	}
+
+	gap := "  "
+	if centerMax < 22 {
+		gap = " "
+	}
+	centerRow0 := []Segment{
+		{text: modeText, color: modeFg, bold: hoveredElement == PlaybarElementMode, element: PlaybarElementMode},
+		{text: gap, color: artistColor},
+		{text: "|◀", color: prevFg, bold: hoveredElement == PlaybarElementPrev, element: PlaybarElementPrev},
+		{text: gap, color: artistColor},
+		{text: stateText, color: stateFg, bold: hoveredElement == PlaybarElementState, element: PlaybarElementState},
+		{text: gap, color: artistColor},
+		{text: "▶|", color: nextFg, bold: hoveredElement == PlaybarElementNext, element: PlaybarElementNext},
+	}
+	if segmentsWidth(centerRow0) > centerMax {
+		// Compact fallback on narrow terminals: drop mode badge first so playback buttons remain usable.
+		centerRow0 = []Segment{
+			{text: "|◀", color: prevFg, bold: hoveredElement == PlaybarElementPrev, element: PlaybarElementPrev},
+			{text: gap, color: artistColor},
+			{text: stateText, color: stateFg, bold: hoveredElement == PlaybarElementState, element: PlaybarElementState},
+			{text: gap, color: artistColor},
+			{text: "▶|", color: nextFg, bold: hoveredElement == PlaybarElementNext, element: PlaybarElementNext},
+		}
+	}
+	centerRow0 = fitSegments(centerRow0, centerMax)
+
+	qualityText := fmt.Sprintf("[%s]", qualityDisplayName(quality))
+	qualityFg := modeColor
+	if hoveredElement == PlaybarElementQuality {
+		qualityFg = primaryColor
+	}
+	muteText := fmt.Sprintf("[♪ %d%%]", volume)
+	muteFg := volumeColor
+	if muted {
+		muteText = "[× 静音]"
+		muteFg = mutedColor
+	}
+	if hoveredElement == PlaybarElementMute {
+		muteFg = primaryColor
+	}
+	rightRow0 := fitSegments([]Segment{
+		{text: qualityText, color: qualityFg, bold: hoveredElement == PlaybarElementQuality, element: PlaybarElementQuality},
+		{text: " ", color: artistColor},
+		{text: muteText, color: muteFg, bold: hoveredElement == PlaybarElementMute, element: PlaybarElementMute},
+	}, rightMax)
+
+	// ---- Row 1: Left = Artist | Center = Time | Right = Empty ----
+	var leftRow1 []Segment
+	if hasSong {
+		artistFg := artistColor
+		if hoveredElement == PlaybarElementArtist {
+			artistFg = primaryColor
+		}
+		leftRow1 = fitSegments([]Segment{
+			{text: artistsString(song), color: artistFg, bold: hoveredElement == PlaybarElementArtist, element: PlaybarElementArtist},
+		}, leftMax)
+	}
+
+	var centerRow1 []Segment
+	if durationSec > 0 {
+		displaySec := min(passedSec, durationSec)
+		var times string
+		if durationSec/60 >= ProgressLongDurationThreshold {
+			times = fmt.Sprintf("%03d:%02d/%03d:%02d", displaySec/60, displaySec%60, durationSec/60, durationSec%60)
 		} else {
-			icolor = heartUnlikedColor
+			times = fmt.Sprintf("%02d:%02d/%02d:%02d", displaySec/60, displaySec%60, durationSec/60, durationSec%60)
 		}
-		heartBold := hoveredElement == PlaybarElementHeart
-		if heartBold && !isLike {
-			icolor = util.GetPrimaryColor()
-		}
-		addSegment("♥ ", icolor, false, heartBold)
+		centerRow1 = fitSegments([]Segment{
+			{text: times, color: primaryColor},
+		}, centerMax)
 	}
 
-	if r.state.CurSongIndex() < len(r.state.Playlist()) {
-		// 计算已占用的前缀宽度（实际 segment 宽度，而非估算的 prefixLen）
-		prefixUsedWidth := 0
-		for _, seg := range segments {
-			prefixUsedWidth += runewidth.StringWidth(seg.text)
-		}
-		availableWidth := r.netease.WindowWidth()
-
-		songName := song.Name
-		artistString := artistsString(song)
-
-		// 优先保留歌曲名，歌手名用剩余空间
-		songMaxWidth := max(0, availableWidth-prefixUsedWidth-1) // -1 for space between
-		songName = runewidth.Truncate(songName, songMaxWidth, "")
-		addSegment(songName, util.GetPrimaryColor(), false, false)
-		addText(" ")
-
-		// 剩余空间全部给歌手名
-		artistMaxWidth := max(0, availableWidth-prefixUsedWidth-runewidth.StringWidth(songName)-1)
-		artistString = runewidth.Truncate(artistString, artistMaxWidth, "")
-		c := artistColor
-		artistHovered := hoveredElement == PlaybarElementArtist
-		if artistHovered {
-			c = util.GetPrimaryColor()
-		}
-		addSegment(artistString, c, false, false)
-	}
-
-	if main.CenterEverything() {
-		totalWidth := 0
-		widthLimit := r.netease.WindowWidth() - SongInfoHorizontalPadding
-		for index, segment := range segments {
-			segmentWidth := runewidth.StringWidth(segment.text)
-			if totalWidth+segmentWidth > widthLimit {
-				segmentWidth = max(0, widthLimit-totalWidth)
-				segments[index].text = runewidth.Truncate(segment.text, segmentWidth, "")
+	var hitBoxes []footerHitBox
+	renderThreeColumns := func(rowIdx int, leftSegs, centerSegs, rightSegs []Segment) string {
+		var row strings.Builder
+		writeSegs := func(startCol int, segs []Segment) {
+			col := startCol
+			for _, seg := range segs {
+				w := runewidth.StringWidth(seg.text)
+				if seg.element != PlaybarElementNone && w > 0 {
+					hitBoxes = append(hitBoxes, footerHitBox{
+						row:      rowIdx,
+						startCol: col,
+						endCol:   col + w,
+						element:  seg.element,
+					})
+				}
+				row.WriteString(renderSegment(seg))
+				col += w
 			}
-			totalWidth += segmentWidth
 		}
-		paddingLeft := (r.netease.WindowWidth() - totalWidth) / 2
-		builder.WriteString(style.CurrentStyleSet().AppBackground.Render(strings.Repeat(" ", paddingLeft)))
-		for _, segment := range segments {
-			builder.WriteString(renderSegment(segment))
-		}
-		builder.WriteString(style.CurrentStyleSet().AppBackground.Render(strings.Repeat(" ", r.netease.WindowWidth()-paddingLeft-totalWidth)))
-	} else {
-		// Left-aligned: concatenate segments, then fill trailing space to window width.
-		totalWidth := 0
-		for _, segment := range segments {
-			builder.WriteString(renderSegment(segment))
-			totalWidth += runewidth.StringWidth(segment.text)
-		}
-		remainingWidth := r.netease.WindowWidth() - totalWidth
-		if remainingWidth > 0 {
-			builder.WriteString(style.CurrentStyleSet().AppBackground.Render(strings.Repeat(" ", remainingWidth)))
-		}
+
+		leftW := segmentsWidth(leftSegs)
+		writeSegs(0, leftSegs)
+		row.WriteString(fillSpaces(leftMax - leftW))
+
+		centerW := segmentsWidth(centerSegs)
+		cPadL := (centerMax - centerW) / 2
+		cPadR := centerMax - centerW - cPadL
+		row.WriteString(fillSpaces(cPadL))
+		writeSegs(leftMax+cPadL, centerSegs)
+		row.WriteString(fillSpaces(cPadR))
+
+		rightW := segmentsWidth(rightSegs)
+		rPadL := rightMax - rightW
+		row.WriteString(fillSpaces(rPadL))
+		writeSegs(leftMax+centerMax+rPadL, rightSegs)
+
+		return row.String()
 	}
 
-	// Return the actual number of lines: 1 content line + 1 blank line separator.
-	// In the new JoinVertical model, the returned `lines` value is discarded (no longer
-	// used to advance a `top` pointer). Only the actual string content matters for layout.
-	// Output exactly 2 visual rows: content + single trailing newline = 1 blank separator.
 	lines = SongInfoLines
+	row0Str := renderThreeColumns(0, leftRow0, centerRow0, rightRow0)
+	row1Str := renderThreeColumns(1, leftRow1, centerRow1, nil)
 
 	// Store output cache
-	r.cachedView = builder.String() + "\n"
+	r.hitBoxes = hitBoxes
+	r.cachedView = row0Str + "\n" + row1Str
 	r.cachedLines = lines
 	r.cachedSongId = song.Id
+	r.cachedPassedSec = passedSec
+	r.cachedDurationSec = durationSec
 	r.cachedState = state
 	r.cachedVolume = volume
+	r.cachedMuted = muted
 	r.cachedMode = mode
+	r.cachedQuality = quality
 	r.cachedLike = isLike
 	r.cachedWidth = width
-	r.cachedCentered = centered
 	r.cachedHover = hoveredElement
 	r.cachedStyleGen = styleGen
 
 	return r.cachedView, r.cachedLines
+}
+
+func truncateWithEllipsis(s string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if runewidth.StringWidth(s) <= maxWidth {
+		return s
+	}
+	if maxWidth == 1 {
+		return runewidth.Truncate(s, 1, "")
+	}
+	return runewidth.Truncate(s, maxWidth, "…")
 }
 
 // artistsString joins the artists' names into a comma-separated string.

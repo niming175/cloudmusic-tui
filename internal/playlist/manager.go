@@ -3,7 +3,6 @@ package playlist
 import (
 	"encoding/json"
 	"log/slog"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -60,9 +59,29 @@ func (pm *playlistManager) registerPlayModes() {
 	pm.playModes[types.PmIntelligent] = NewIntelligentPlayMode()
 }
 
+var orderedPlayModes = []types.Mode{
+	types.PmListLoop,
+	types.PmOrdered,
+	types.PmSingleLoop,
+	types.PmListRandom,
+	types.PmInfRandom,
+	types.PmIntelligent,
+}
+
 // SupportedPlayModes 获取支持的播放模式
 func (pm *playlistManager) SupportedPlayModes() []types.Mode {
-	return slices.Collect(maps.Keys(pm.playModes))
+	modes := make([]types.Mode, 0, len(pm.playModes))
+	for _, m := range orderedPlayModes {
+		if _, ok := pm.playModes[m]; ok {
+			modes = append(modes, m)
+		}
+	}
+	for m := range pm.playModes {
+		if !slices.Contains(modes, m) {
+			modes = append(modes, m)
+		}
+	}
+	return modes
 }
 
 // Initialize 初始化播放列表和当前播放索引

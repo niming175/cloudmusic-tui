@@ -359,14 +359,14 @@ func (dualColumnTruncateMenu) GetMenuKey() string { return "dual-column-truncate
 
 func (dualColumnTruncateMenu) MenuViews() []model.MenuItem {
 	titles := []string{
-		"私人雷达",                        // 0 (left)
-		"华语必听100首，金曲新歌全都有",   // 1 (right)
-		"滚石唱片",                        // 2 (left)
-		"神级翻唱：戴上耳机领略仙音！",     // 3 (right)
+		"私人雷达", // 0 (left)
+		"华语必听100首，金曲新歌全都有", // 1 (right)
+		"滚石唱片", // 2 (left)
+		"神级翻唱：戴上耳机领略仙音！", // 3 (right)
 		// 4 (left): 36 ASCII + wide runes. "    4. " prefix is 7 cells, so the
 		// title truncates to 43 cells stopping before a wide rune.
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa中文哈哈",
-		"许嵩『安泊猜想巡回演唱会』2026",  // 5 (right)
+		"许嵩『安泊猜想巡回演唱会』2026", // 5 (right)
 	}
 	items := make([]model.MenuItem, 0, len(titles))
 	for _, title := range titles {

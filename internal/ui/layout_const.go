@@ -5,10 +5,14 @@ type PlaybarElement int
 const (
 	PlaybarElementNone PlaybarElement = iota
 	PlaybarElementMode
+	PlaybarElementPrev
 	PlaybarElementState
+	PlaybarElementNext
 	PlaybarElementHeart
 	PlaybarElementSongName
 	PlaybarElementArtist
+	PlaybarElementQuality
+	PlaybarElementMute
 	PlaybarElementProgressBar
 )
 
@@ -20,28 +24,30 @@ const (
 	// ---- Vertical layout (rows) / 垂直布局（行） ----
 
 	// SongInfoLines is the number of rows consumed by SongInfoRenderer:
-	// 1 content line + 1 blank separator line.
-	// 歌曲信息渲染器占用的行数：1 行内容 + 1 行空行分隔。
+	// 2 content rows forming the three-column playbar footer below the progress bar.
+	// 歌曲信息渲染器占用的行数：进度条下方的 2 行三栏页脚内容区。
 	SongInfoLines = 2
 
 	// ProgressBarLines is the number of rows consumed by ProgressRenderer.
 	// 进度条渲染器占用的行数。
 	ProgressBarLines = 1
 
+	// ProgressBarRowOffset is the offset from the window bottom to the progress
+	// bar row at the top of the footer playbar.
+	// 进度条行（位于页脚顶部）距窗口底部的行偏移量。
+	ProgressBarRowOffset = SongInfoLines + ProgressBarLines
+
 	// FixedTopBottomRows is the total number of fixed rows at the bottom of
 	// the terminal after the menu area: SongInfo (2) + Progress (1) + bottom
 	// margin (2).  Used to calculate available space for lyrics/cover/spectrum.
-	// 终端底部固定区域总行数：歌曲信息(2) + 进度条(1) + 底部边距(2)。
+	// 终端底部固定区域总行数：进度条(1) + 页脚内容(2) + 底部边距(2)。
 	// 用于计算歌词/封面/频谱的可用空间。
 	FixedTopBottomRows = SongInfoLines + ProgressBarLines + 2
 
 	// EndRowMargin is the number of rows reserved from the terminal bottom.
-	// Must accommodate actual bottom content: SongInfo (2 visual rows: content + "\n")
-	// + ProgressBar (1 row during playback, 0 at startup) + StatusBar (1 row, rendered
-	// outside body but occupies screen space). Reserve 4 for worst case.
-	// 从终端底部预留的行数。必须容纳实际底部内容：SongInfo（2 视觉行：内容 + "\n"）
-	// + ProgressBar（播放时 1 行，启动时 0）+ StatusBar（1 行，在 body 外渲染但占屏幕空间）。
-	// 最坏情况预留 4 行。
+	// Must accommodate the bottom footer (ProgressBar 1 row + SongInfo 2 rows)
+	// plus the separator before body content / optional StatusBar row.
+	// 从终端底部预留的行数，容纳页脚（进度条 1 行 + 内容区 2 行）及顶部/状态栏间隔。
 	EndRowMargin = 4
 
 	// MinSpaceHeight is the minimum height of available space for lyrics/cover
@@ -153,13 +159,6 @@ const (
 	// 频谱上方预留的行数（用于歌曲信息、进度条等）。
 	SpectrumReservedLines = 1
 
-	// ---- Progress bar constants / 进度条常量 ----
-
-	// ProgressTimeDisplayWidth is the width in columns reserved for the
-	// time display (e.g. "03:45/04:30") and surrounding padding.
-	// 时间显示区域（如 "03:45/04:30"）及其周围内边距的列宽。
-	ProgressTimeDisplayWidth = 14
-
 	// ProgressLongDurationThreshold is the threshold (in minutes) above
 	// which the time display uses 3-digit minute format (e.g. "123:45").
 	// 时长阈值（分钟）：超过此值时间显示使用三位数分钟格式（如 "123:45"）。
@@ -191,10 +190,10 @@ const (
 
 	// ---- Menu/event handler layout constants / 菜单和事件处理布局常量 ----
 
-	// PlayModeRowOffset is the offset from the window bottom for the play
-	// mode indicator row (within the fixed bottom area).
-	// 播放模式指示器行距窗口底部的偏移量（位于底部固定区域内）。
-	PlayModeRowOffset = 3
+	// PlayModeRowOffset is the offset from the window bottom for the first
+	// content row of the footer playbar.
+	// 页脚播放控制栏第一行内容距窗口底部的偏移量。
+	PlayModeRowOffset = SongInfoLines
 
 	// PlayModeClickWidth is the width (columns) of the clickable play mode
 	// indicator area from MenuStartColumn.

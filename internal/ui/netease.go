@@ -72,8 +72,9 @@ type Netease struct {
 	themeNotifID    model.NotificationID
 	themeNotifTimer *time.Timer
 
-	desktopLyrics desktop_lyrics.Controller
-	tmuxLyrics    *tmuxLyricsController
+	persistQualityFn func(service.SongQualityLevel) error
+	desktopLyrics    desktop_lyrics.Controller
+	tmuxLyrics       *tmuxLyricsController
 }
 
 func NewNetease(app *model.App) *Netease {
@@ -131,13 +132,70 @@ func (n *Netease) Components() []model.Component {
 		components = append(components, n.spectrogramRenderer)
 	}
 	components = append(components, n.lyricRenderer)
-	components = append(components, n.songInfoRenderer, n.progressRenderer)
+	components = append(components, n.progressRenderer, n.songInfoRenderer)
 	// CoverRenderer uses absolute positioning and returns 0 lines, so it must
 	// be rendered last to overlay the normal layout.
 	if n.coverRenderer.IsEnabled() {
 		components = append(components, n.coverRenderer)
 	}
 	return components
+}
+
+var supportedSongQualities = []service.SongQualityLevel{
+	service.Standard,
+	service.Higher,
+	service.Exhigh,
+	service.Lossless,
+	service.Hires,
+	service.JYEffect,
+	service.Sky,
+	service.JYMaster,
+}
+
+// CycleSongQuality advances the configured playback quality level and applies
+// it immediately to the track manager and config persistence.
+func (n *Netease) CycleSongQuality() service.SongQualityLevel {
+	cur := service.Standard
+	if configs.AppConfig != nil && configs.AppConfig.Player.SongLevel.IsValid() {
+		cur = configs.AppConfig.Player.SongLevel
+	}
+	next := supportedSongQualities[0]
+	for i, q := range supportedSongQualities {
+		if q == cur {
+			next = supportedSongQualities[(i+1)%len(supportedSongQualities)]
+			break
+		}
+	}
+	if configs.AppConfig != nil {
+		configs.AppConfig.Player.SongLevel = next
+	}
+	if n.trackManager != nil {
+		n.trackManager.SetSongQuality(next)
+	}
+	if n.persistQualityFn != nil {
+		_ = n.persistQualityFn(next)
+	} else if path := apputils.ConfigFilePath(); path != "" {
+		if _, err := os.Stat(path); err == nil {
+			if err := writeSongQuality(path, next); err != nil {
+				slog.Error("Failed to persist song quality", "quality", next, "err", err)
+			}
+		}
+	}
+	return next
+}
+
+func (n *Netease) toggleCurrentPlayback() {
+	if n.player == nil || n.player.CurSongIndex() >= len(n.player.Playlist()) {
+		return
+	}
+	switch n.player.State() {
+	case types.Paused:
+		n.player.Resume()
+	case types.Playing:
+		n.player.Pause()
+	case types.Stopped:
+		n.player.StartPlay()
+	}
 }
 
 func (n *Netease) SpectrumLines(main *model.Main) int {

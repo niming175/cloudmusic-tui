@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/go-musicfox/netease-music/service"
@@ -44,6 +45,7 @@ type Manager struct {
 	nameGen     *composer.FileNameGenerator
 	downloadDir string
 	lyricDir    string
+	qualityMu   sync.RWMutex
 	quality     service.SongQualityLevel
 	sfGroup     singleflight.Group
 	cloudUserID atomic.Int64
@@ -496,4 +498,17 @@ func (m *Manager) ensureDirExists(dir string) error {
 		return os.MkdirAll(dir, os.ModePerm)
 	}
 	return nil
+}
+
+// SetSongQuality updates the preferred playback quality used for subsequent fetches.
+func (m *Manager) SetSongQuality(quality service.SongQualityLevel) {
+	if !quality.IsValid() {
+		return
+	}
+	m.qualityMu.Lock()
+	m.quality = quality
+	m.qualityMu.Unlock()
+	if setter, ok := m.fetcher.(QualitySetter); ok {
+		setter.SetQuality(quality)
+	}
 }

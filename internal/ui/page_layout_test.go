@@ -123,8 +123,8 @@ func renderTopStatusProgressBarRow(t *testing.T, width, height int) int {
 	state := songInfoTestState{song: structs.Song{Id: 1, Name: "Layout Song", Duration: time.Minute}}
 	opts.Components = []model.Component{
 		&LyricRenderer{netease: netease},
-		NewSongInfoRenderer(netease, state),
 		NewProgressRenderer(netease, state),
+		NewSongInfoRenderer(netease, state),
 	}
 	app := model.NewApp(opts)
 	netease.App = app

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-musicfox/go-musicfox/internal/structs"
@@ -20,8 +21,14 @@ type Fetcher interface {
 	FetchCloudLyric(ctx context.Context, userID, songID int64) (structs.LRCData, error)
 }
 
+// QualitySetter allows updating the preferred playback quality at runtime.
+type QualitySetter interface {
+	SetQuality(quality service.SongQualityLevel)
+}
+
 type fetcher struct {
 	httpClient *http.Client
+	mu         sync.RWMutex
 	quality    service.SongQualityLevel
 }
 
@@ -52,8 +59,18 @@ func WithFetcherSongQuality(quality service.SongQualityLevel) Option {
 	}
 }
 
+func (f *fetcher) SetQuality(quality service.SongQualityLevel) {
+	f.mu.Lock()
+	f.quality = quality
+	f.mu.Unlock()
+}
+
 func (f *fetcher) FetchPlayableInfo(ctx context.Context, songID int64) (*netease.PlayableInfo, error) {
-	info, err := netease.FetchPlayableInfo(songID, f.quality)
+	f.mu.RLock()
+	quality := f.quality
+	f.mu.RUnlock()
+
+	info, err := netease.FetchPlayableInfo(songID, quality)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch playable info for song %d: %w", songID, err)
 	}

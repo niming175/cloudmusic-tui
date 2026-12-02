@@ -8,7 +8,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/anhoder/foxful-cli/model"
 	"github.com/anhoder/foxful-cli/style"
-	"github.com/mattn/go-runewidth"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/keybindings"
@@ -380,6 +379,9 @@ func playOrToggle(netease *Netease, selectedIndex int) {
 	if me, ok := menu.(Menu); ok {
 		player.playingMenu = me
 	}
+	if pdm, ok := menu.(*PlaylistDetailMenu); ok {
+		player.playingPlaylistID = pdm.playlistId
+	}
 	if title := main.MenuTitle(); title != nil && title.Title != "" {
 		player.SetPlayingSource(title.Title)
 	}
@@ -444,6 +446,12 @@ func (h *EventHandler) MouseMsgHandle(msg tea.MouseMsg, a *model.App) (stopPropa
 		return false, nil, nil
 
 	case tea.MouseMotionMsg:
+		// 按住左键在进度条上拖动时同步 Seek
+		if mouse.Button == tea.MouseLeft {
+			if handled, page, cmd := h.handleProgressBarSeek(msg, a, main); handled {
+				return true, page, cmd
+			}
+		}
 		// 播放栏 hover 跟踪 — musicfox 特有
 		if handled, cmd := h.handlePlaybarMotion(msg, a, main); handled {
 			return true, nil, cmd
@@ -458,202 +466,86 @@ func (h *EventHandler) MouseMsgHandle(msg tea.MouseMsg, a *model.App) (stopPropa
 
 // handlePlayerBarClick 处理播放栏点击事件
 func (h *EventHandler) handlePlayerBarClick(msg tea.MouseMsg, a *model.App, main *model.Main) (bool, model.Page, tea.Cmd) {
-	playModeRow := main.EffectiveWindowHeight(a) - PlayModeRowOffset
-	if msg.Mouse().Y != playModeRow {
+	contentStartRow := main.EffectiveWindowHeight(a) - PlayModeRowOffset
+	localRow := msg.Mouse().Y - contentStartRow
+	if localRow < 0 || localRow >= SongInfoLines {
+		return false, nil, nil
+	}
+	if h.netease.songInfoRenderer == nil {
+		return false, nil, nil
+	}
+	elem := h.netease.songInfoRenderer.HitTest(localRow, msg.Mouse().X)
+	if elem == PlaybarElementNone {
 		return false, nil, nil
 	}
 
-	// 播放模式点击
-	if handled, page, cmd := h.handlePlayModeClick(msg, a, main); handled {
-		return handled, page, cmd
-	}
-
-	// 播放栏其他元素点击
-	return h.handlePlayerBarElementsClick(msg, a, main)
-}
-
-// handlePlayModeClick 播放模式点击
-func (h *EventHandler) handlePlayModeClick(msg tea.MouseMsg, a *model.App, main *model.Main) (bool, model.Page, tea.Cmd) {
 	player := h.netease.player
-	menuStartColumn := main.MenuStartColumn()
-
-	if menuStartColumn > MenuArrowWidth {
-		playModeEndX := menuStartColumn + PlayModeClickWidth
-		if msg.Mouse().X >= menuStartColumn-MenuArrowWidth && msg.Mouse().X <= playModeEndX {
-			player.SwitchMode()
-			return true, main, a.Tick(time.Nanosecond)
+	switch elem {
+	case PlaybarElementMode:
+		player.SwitchMode()
+		return true, nil, a.Tick(time.Nanosecond)
+	case PlaybarElementPrev:
+		if player != nil {
+			player.PreviousSong(true)
 		}
-	}
-	return false, nil, nil
-}
-
-// handlePlayerBarElementsClick 播放栏其他元素点击
-func (h *EventHandler) handlePlayerBarElementsClick(msg tea.MouseMsg, a *model.App, main *model.Main) (bool, model.Page, tea.Cmd) {
-	player := h.netease.player
-	curSong := player.CurSong()
-
-	mouse := msg.Mouse()
-
-	if curSong.Id == 0 {
-		return false, nil, nil
-	}
-
-	menuStartColumn := main.MenuStartColumn()
-	leftPad := 0
-	if !main.CenterEverything() && menuStartColumn-MenuArrowWidth > 0 {
-		leftPad = menuStartColumn - MenuArrowWidth
-	}
-
-	currentX := leftPad
-
-	// Mode & Volume 宽度
-	if menuStartColumn-MenuArrowWidth > 0 {
-		modeStr := fmt.Sprintf("[%s] ", player.Mode().Name())
-		modeWidth := runewidth.StringWidth(modeStr)
-		volStr := fmt.Sprintf("%d%% ", player.Volume())
-		volWidth := runewidth.StringWidth(volStr)
-		currentX += modeWidth + volWidth
-	}
-
-	// 播放状态
-	stateText := "_ z Z Z "
-	if player.State() == types.Playing {
-		stateText = "♫ ♪ ♫ ♪ "
-	}
-	stateWidth := runewidth.StringWidth(stateText)
-
-	if mouse.X >= currentX && mouse.X < currentX+stateWidth {
-		h.playOrToggleHandle()
-		return true, main, a.Tick(time.Nanosecond)
-	}
-	currentX += stateWidth
-
-	// 喜欢状态
-	heartWidth := 0
-	if curSong.Id > 0 {
-		_ = likelist.IsLikeSong(curSong.Id)
-		heartWidth = runewidth.StringWidth("♥ ")
-	}
-	if heartWidth > 0 {
-		if mouse.X >= currentX && mouse.X < currentX+heartWidth {
-			isLiked := likelist.IsLikeSong(curSong.Id)
-			newPage := likeSong(h.netease, !isLiked, false)
-			return true, newPage, a.Tick(time.Nanosecond)
+		return true, nil, a.Tick(time.Nanosecond)
+	case PlaybarElementState:
+		h.netease.toggleCurrentPlayback()
+		return true, nil, a.Tick(time.Nanosecond)
+	case PlaybarElementNext:
+		if player != nil {
+			player.NextSong(true)
 		}
-		currentX += heartWidth
-	}
-
-	// 歌曲名
-	songName := curSong.Name
-	songShownWidth := runewidth.StringWidth(songName)
-	if !main.CenterEverything() {
-		prefixLen := SongInfoPrefixBaseWidth
-		if main.MenuStartColumn()-MenuArrowWidth > 0 {
-			prefixLen += SongInfoPrefixExtraWidth
+		return true, nil, a.Tick(time.Nanosecond)
+	case PlaybarElementQuality:
+		h.netease.CycleSongQuality()
+		return true, nil, a.Tick(time.Nanosecond)
+	case PlaybarElementMute:
+		if player != nil {
+			player.ToggleMute()
 		}
-		maxSongWidth := a.WindowWidth() - main.MenuStartColumn() - prefixLen
-		if songShownWidth > maxSongWidth {
-			songShownWidth = maxSongWidth
+		return true, nil, a.Tick(time.Nanosecond)
+	case PlaybarElementHeart:
+		curSong := player.CurSong()
+		if curSong.Id == 0 {
+			return false, nil, nil
 		}
-	}
-
-	if mouse.X >= currentX && mouse.X < currentX+songShownWidth {
+		isLiked := likelist.IsLikeSong(curSong.Id)
+		newPage := likeSong(h.netease, !isLiked, false)
+		return true, newPage, a.Tick(time.Nanosecond)
+	case PlaybarElementSongName:
+		if player.CurSong().Id == 0 {
+			return false, nil, nil
+		}
 		action(h.netease, true)
 		return true, main, a.Tick(time.Nanosecond)
-	}
-	currentX += songShownWidth + 1
-
-	// 歌手
-	if mouse.X >= currentX {
+	case PlaybarElementArtist:
+		if player.CurSong().Id == 0 {
+			return false, nil, nil
+		}
 		goToArtistOfSong(h.netease, false)
 		return true, main, a.Tick(time.Nanosecond)
 	}
-
 	return false, nil, nil
 }
 
 // handlePlaybarMotion tracks the hovered playbar element and switches the mouse pointer.
 func (h *EventHandler) handlePlaybarMotion(msg tea.MouseMsg, a *model.App, main *model.Main) (bool, tea.Cmd) {
-	player := h.netease.player
 	mouse := msg.Mouse()
-	playModeRow := main.EffectiveWindowHeight(a) - PlayModeRowOffset
-	progressBarRow := main.EffectiveWindowHeight(a) - 1
+	progressBarRow := main.EffectiveWindowHeight(a) - ProgressBarRowOffset
+	contentStartRow := main.EffectiveWindowHeight(a) - PlayModeRowOffset
 
 	newHover := PlaybarElementNone
 	needsPointer := false
 
-	progressBarWidth := a.WindowWidth() - ProgressTimeDisplayWidth
-	if mouse.Y == progressBarRow && mouse.X < progressBarWidth {
+	progressBarWidth := a.WindowWidth()
+	if mouse.Y == progressBarRow && mouse.X >= 0 && mouse.X < progressBarWidth {
 		newHover = PlaybarElementProgressBar
 		needsPointer = true
-	} else if mouse.Y == playModeRow {
-		curSong := player.CurSong()
-		if curSong.Id == 0 {
-			menuStartColumn := main.MenuStartColumn()
-			if menuStartColumn > MenuArrowWidth {
-				playModeEndX := menuStartColumn + PlayModeClickWidth
-				if mouse.X >= menuStartColumn-MenuArrowWidth && mouse.X <= playModeEndX {
-					newHover = PlaybarElementMode
-					needsPointer = true
-				}
-			}
-		} else {
-			menuStartColumn := main.MenuStartColumn()
-			leftPad := 0
-			if !main.CenterEverything() && menuStartColumn-MenuArrowWidth > 0 {
-				leftPad = menuStartColumn - MenuArrowWidth
-			}
-			currentX := leftPad
-
-			if menuStartColumn-MenuArrowWidth > 0 {
-				modeWidth := runewidth.StringWidth(fmt.Sprintf("[%s] ", player.Mode().Name()))
-				volWidth := runewidth.StringWidth(fmt.Sprintf("%d%% ", player.Volume()))
-				if mouse.X >= currentX && mouse.X < currentX+modeWidth {
-					newHover = PlaybarElementMode
-					needsPointer = true
-				}
-				currentX += modeWidth + volWidth
-			}
-
-			stateText := "_ z Z Z "
-			if player.State() == types.Playing {
-				stateText = "♫ ♪ ♫ ♪ "
-			}
-			stateWidth := runewidth.StringWidth(stateText)
-			if mouse.X >= currentX && mouse.X < currentX+stateWidth {
-				newHover = PlaybarElementState
-				needsPointer = true
-			}
-			currentX += stateWidth
-
-			heartWidth := runewidth.StringWidth("♥ ")
-			if mouse.X >= currentX && mouse.X < currentX+heartWidth {
-				newHover = PlaybarElementHeart
-				needsPointer = true
-			}
-			currentX += heartWidth
-
-			songShownWidth := runewidth.StringWidth(curSong.Name)
-			if !main.CenterEverything() {
-				prefixLen := SongInfoPrefixBaseWidth
-				if main.MenuStartColumn()-MenuArrowWidth > 0 {
-					prefixLen += SongInfoPrefixExtraWidth
-				}
-				maxSongWidth := a.WindowWidth() - main.MenuStartColumn() - prefixLen
-				if songShownWidth > maxSongWidth {
-					songShownWidth = maxSongWidth
-				}
-			}
-			if mouse.X >= currentX && mouse.X < currentX+songShownWidth {
-				newHover = PlaybarElementSongName
-				needsPointer = true
-			}
-			currentX += songShownWidth + 1
-
-			if mouse.X >= currentX {
-				newHover = PlaybarElementArtist
-				needsPointer = true
-			}
+	} else if localRow := mouse.Y - contentStartRow; localRow >= 0 && localRow < SongInfoLines && h.netease.songInfoRenderer != nil {
+		if elem := h.netease.songInfoRenderer.HitTest(localRow, mouse.X); elem != PlaybarElementNone {
+			newHover = elem
+			needsPointer = true
 		}
 	}
 
@@ -679,18 +571,19 @@ func (h *EventHandler) handlePlaybarMotion(msg tea.MouseMsg, a *model.App, main 
 func (h *EventHandler) handleProgressBarSeek(msg tea.MouseMsg, a *model.App, main *model.Main) (bool, model.Page, tea.Cmd) {
 	player := h.netease.player
 	x, y := msg.Mouse().X, msg.Mouse().Y
-	progressBarWidth := a.WindowWidth() - ProgressTimeDisplayWidth
-	if y+1 == main.EffectiveWindowHeight(a) && x+1 <= progressBarWidth {
+	progressBarRow := main.EffectiveWindowHeight(a) - ProgressBarRowOffset
+	progressBarWidth := a.WindowWidth()
+	if y == progressBarRow && x >= 0 && x < progressBarWidth && progressBarWidth > 0 {
 		allDuration := int(player.CurMusic().Duration.Seconds())
 		if allDuration == 0 {
-			return true, main, nil
+			return true, nil, nil
 		}
 		duration := float64(x) * player.CurMusic().Duration.Seconds() / float64(progressBarWidth)
 		player.Seek(time.Second * time.Duration(duration))
 		if player.State() != types.Playing {
 			player.Resume()
 		}
-		return true, main, a.Tick(time.Nanosecond)
+		return true, nil, a.Tick(time.Nanosecond)
 	}
 	return false, main, nil
 }

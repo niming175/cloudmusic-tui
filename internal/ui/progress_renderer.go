@@ -1,19 +1,22 @@
 package ui
 
 import (
-	"fmt"
 	"image/color"
 	"math"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/model"
 	"github.com/anhoder/foxful-cli/style"
 	"github.com/anhoder/foxful-cli/util"
-	"github.com/mattn/go-runewidth"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 )
+
+// brailleTwoRowDots renders two horizontal rows of Braille dots within one
+// terminal cell (dots 2,3,5,6 -> U+2836 "⠶").
+const brailleTwoRowDots = "\u2836"
 
 // ProgressRenderer is a dedicated UI component for rendering the playback progress bar.
 type ProgressRenderer struct {
@@ -23,12 +26,13 @@ type ProgressRenderer struct {
 	progressLastWidth float64
 	progressRamp      []color.Color
 
-	cachedView      string
-	cachedLines     int
-	cachedPassedSec int // rounded to seconds
-	cachedDuration  int // total seconds
-	cachedWidth     int
-	cachedStyleGen  uint64
+	cachedView     string
+	cachedLines    int
+	cachedFullSize int
+	cachedWidth    int
+	cachedMode     progressRenderMode
+	cachedAnimSec  int
+	cachedStyleGen uint64
 }
 
 // NewProgressRenderer creates a new progress bar renderer component.
@@ -60,98 +64,82 @@ func (r *ProgressRenderer) getRenderMode() progressRenderMode {
 // View renders the progress bar component.
 func (r *ProgressRenderer) View(a *model.App, main *model.Main) (view string, lines int) {
 	song := r.state.CurSong()
+	width := r.netease.WindowWidth()
+	if width <= 0 {
+		return "", ProgressBarLines
+	}
+
 	allDuration := int(song.Duration.Seconds())
-	if allDuration == 0 {
-		r.progressRamp = nil
-		return "", 1
-	}
-
 	passedDuration := int(r.state.PassedTime().Seconds())
-	displayDuration := passedDuration
-	if displayDuration > allDuration {
-		displayDuration = allDuration
+	var progress float64
+	if allDuration > 0 {
+		if passedDuration >= allDuration {
+			progress = 1
+		} else if passedDuration > 0 {
+			progressPct := passedDuration * 100 / allDuration
+			progress = float64(progressPct) / 100.0
+		}
 	}
 
-	var progressPct int
-	if passedDuration > allDuration {
-		progressPct = 100
-	} else {
-		progressPct = passedDuration * 100 / allDuration
-	}
-	progress := float64(progressPct) / 100.0
-
-	width := r.netease.WindowWidth() - ProgressTimeDisplayWidth
-	if width < 0 {
-		width = 0
+	fullSize := min(width, max(0, int(math.Round(float64(width)*progress))))
+	mode := r.getRenderMode()
+	animSec := 0
+	if mode != progressRenderModeSmooth && fullSize > 0 {
+		animSec = passedDuration
 	}
 
-	// Output caching: skip rebuild when progress has not ticked to the next second.
+	// Output caching: skip rebuild when nothing changed.
 	// styleGen guards against replaying stale-colored output after a theme switch.
 	styleGen := style.StyleGeneration()
-	if passedDuration == r.cachedPassedSec && allDuration == r.cachedDuration &&
-		width == r.cachedWidth && styleGen == r.cachedStyleGen {
+	if fullSize == r.cachedFullSize && width == r.cachedWidth &&
+		mode == r.cachedMode && animSec == r.cachedAnimSec &&
+		styleGen == r.cachedStyleGen && r.cachedView != "" {
 		return r.cachedView, r.cachedLines
 	}
 
-	fullSize := int(math.Round(float64(width) * progress))
+	ss := style.CurrentStyleSet()
+	appBg := ss.AppBackground.GetBackground()
+	primaryColor := util.GetPrimaryColor()
+	mutedColor := ss.Muted.GetForeground()
+	if mutedColor == nil {
+		mutedColor = lipgloss.Color("#666666")
+	}
 
-	progressOptions := configs.AppConfig.Theme.Progress.ToModel()
-	mode := r.getRenderMode()
-	animationTime := r.state.PassedTime().Seconds()
+	var ramp []color.Color
+	if fullSize > 0 && (mode == progressRenderModeWave || mode == progressRenderModeGlow) {
+		ramp = progressRampForMode(width, fullSize, r.state.PassedTime().Seconds(), mode)
+	}
 
-	var progressView string
-	switch mode {
-	case progressRenderModeWave, progressRenderModeGlow:
-		ramp := progressRampForMode(width, fullSize, animationTime, mode)
-		progressView = model.Progress(&progressOptions, width, fullSize, ramp)
-	case progressRenderModeSmooth:
-		fallthrough
-	default:
-		start, end := model.GetProgressColor()
-		if float64(width) != r.progressLastWidth || len(r.progressRamp) == 0 {
-			r.progressRamp = util.MakeRamp(start, end, float64(width))
-			r.progressLastWidth = float64(width)
+	renderCells := func(count int, fg color.Color) string {
+		s := lipgloss.NewStyle().Foreground(fg)
+		if appBg != nil {
+			s = s.Background(appBg)
 		}
-		ramp := r.progressRamp
-		progressView = model.Progress(&progressOptions, width, fullSize, ramp)
+		return s.Render(strings.Repeat(brailleTwoRowDots, count))
 	}
 
-	var times string
-	if allDuration/60 >= ProgressLongDurationThreshold {
-		times = fmt.Sprintf("%03d:%02d/%03d:%02d", displayDuration/60, displayDuration%60, allDuration/60, allDuration%60)
-	} else {
-		times = fmt.Sprintf("%02d:%02d/%02d:%02d", displayDuration/60, displayDuration%60, allDuration/60, allDuration%60)
+	var b strings.Builder
+	if fullSize > 0 {
+		if len(ramp) >= fullSize {
+			for i := 0; i < fullSize; i++ {
+				b.WriteString(renderCells(1, ramp[i]))
+			}
+		} else {
+			b.WriteString(renderCells(fullSize, primaryColor))
+		}
 	}
-	// Paint the time text glyphs and every filler cell with the app background
-	// resolved from the SAME (global) StyleSet that model.Progress uses for the
-	// bar cells; mixing an app-scoped StyleSet here would leave the separator and
-	// trailing fill transparent whenever the two stylesets diverge.
-	appBg := style.CurrentStyleSet().AppBackground
-	timesBg := configs.ResolveBackground(nil)
-	var styledTimes string
-	if timesBg != nil {
-		styledTimes = util.SetFgBgStyle(times, util.GetPrimaryColor(), timesBg)
-	} else {
-		styledTimes = util.SetFgStyle(times, util.GetPrimaryColor())
+	if unplayed := width - fullSize; unplayed > 0 {
+		b.WriteString(renderCells(unplayed, mutedColor))
 	}
-
-	view = progressView + appBg.Render(" ") + styledTimes
-	if allDuration/60 < ProgressLongDurationThreshold {
-		view += appBg.Render(" ")
-	}
-	viewWidth := runewidth.StringWidth(stripAnsiCodes(view))
-	windowWidth := r.netease.WindowWidth()
-	remainingWidth := windowWidth - viewWidth
-	if remainingWidth > 0 {
-		view += appBg.Render(strings.Repeat(" ", remainingWidth))
-	}
+	view = b.String()
 
 	// Store output cache
 	r.cachedView = view
-	r.cachedLines = 1
-	r.cachedPassedSec = passedDuration
-	r.cachedDuration = allDuration
+	r.cachedLines = ProgressBarLines
+	r.cachedFullSize = fullSize
 	r.cachedWidth = width
+	r.cachedMode = mode
+	r.cachedAnimSec = animSec
 	r.cachedStyleGen = styleGen
 
 	return r.cachedView, r.cachedLines

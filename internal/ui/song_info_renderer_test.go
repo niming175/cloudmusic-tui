@@ -1,16 +1,25 @@
 package ui
 
 import (
+	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/anhoder/foxful-cli/model"
 	"github.com/anhoder/foxful-cli/style"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/go-musicfox/netease-music/service"
 	"github.com/mattn/go-runewidth"
 
+	"github.com/go-musicfox/go-musicfox/internal/configs"
+	"github.com/go-musicfox/go-musicfox/internal/player"
+	"github.com/go-musicfox/go-musicfox/internal/playlist"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
+	"github.com/go-musicfox/go-musicfox/internal/track"
 	"github.com/go-musicfox/go-musicfox/internal/types"
 )
 
@@ -45,9 +54,15 @@ func TestSongInfoHoverDoesNotLeakANSISequences(t *testing.T) {
 			if strings.Contains(plain, "[38;") || strings.Contains(plain, "[m") {
 				t.Fatalf("hover leaked ANSI escape text: %q", plain)
 			}
-			textIndex := strings.Index(plain, tt.want)
-			textColumn := runewidth.StringWidth(plain[:textIndex])
-			cell := formStyledScreen(view).CellAt(textColumn, 0)
+			var textColumn, textRow int
+			for rIdx, line := range strings.Split(plain, "\n") {
+				if idx := strings.Index(line, tt.want); idx >= 0 {
+					textRow = rIdx
+					textColumn = runewidth.StringWidth(line[:idx])
+					break
+				}
+			}
+			cell := formStyledScreen(view).CellAt(textColumn, textRow)
 			if cell == nil {
 				t.Fatal("hovered text cell is missing")
 			}
@@ -117,25 +132,25 @@ func TestSongInfoFillsEntireRowWithAppBackground(t *testing.T) {
 	renderer := NewSongInfoRenderer(netease, songInfoTestState{song: song})
 	view, _ := renderer.View(app, app.MustMain())
 
-	// Inspect only the content row (row 0); row 1 is the blank separator.
-	line := strings.Split(view, "\n")[0]
-	screen := formStyledScreen(line)
+	// Inspect both content rows across full terminal width.
+	screen := formStyledScreen(view)
 	width := netease.WindowWidth()
-	for x := 0; x < width; x++ {
-		cell := screen.CellAt(x, 0)
-		if cell == nil || cell.Width == 0 {
-			continue
-		}
-		if cell.Style.Bg == nil {
-			t.Fatalf("song-info cell (%d,0) content=%q has transparent background; "+
-				"cover image would bleed through the trailing padding", x, cell.Content)
+	for y := 0; y < SongInfoLines; y++ {
+		for x := 0; x < width; x++ {
+			cell := screen.CellAt(x, y)
+			if cell == nil || cell.Width == 0 {
+				continue
+			}
+			if cell.Style.Bg == nil {
+				t.Fatalf("song-info cell (%d,%d) content=%q has transparent background; "+
+					"cover image would bleed through the trailing padding", x, y, cell.Content)
+			}
 		}
 	}
 }
 
-// TestProgressTimePaintsAppBackground verifies that the progress-bar row —
-// including the time display and the separator spaces around it — carries the
-// app background across its full width, leaving no transparent cell.
+// TestProgressTimePaintsAppBackground verifies that the full-width Braille
+// progress bar and footer time display carry the app background with no transparent cell.
 func TestProgressTimePaintsAppBackground(t *testing.T) {
 	app, netease := newFormPageTestApp(t)
 
@@ -153,9 +168,11 @@ func TestProgressTimePaintsAppBackground(t *testing.T) {
 	view, _ := renderer.View(app, app.MustMain())
 
 	plain := ansi.Strip(view)
-	// The time text must be present, else the test would not exercise it.
-	if !strings.Contains(plain, "01:00/04:30") {
-		t.Fatalf("progress view missing expected time text: %q", plain)
+	if runewidth.StringWidth(plain) != netease.WindowWidth() {
+		t.Fatalf("progress width = %d, want full width %d", runewidth.StringWidth(plain), netease.WindowWidth())
+	}
+	if !strings.Contains(plain, brailleTwoRowDots) {
+		t.Fatalf("progress view missing braille dots: %q", plain)
 	}
 
 	screen := formStyledScreen(view)
@@ -169,6 +186,12 @@ func TestProgressTimePaintsAppBackground(t *testing.T) {
 			t.Fatalf("progress cell (%d,0) content=%q has transparent background; "+
 				"cover image would bleed through the progress row", x, cell.Content)
 		}
+	}
+
+	infoRenderer := NewSongInfoRenderer(netease, progressTestState{song: song, passed: time.Minute})
+	infoView, _ := infoRenderer.View(app, app.MustMain())
+	if !strings.Contains(ansi.Strip(infoView), "01:00/04:30") {
+		t.Fatalf("footer content view missing expected time text: %q", ansi.Strip(infoView))
 	}
 }
 
@@ -196,3 +219,263 @@ func (s progressTestState) State() types.State        { return types.Playing }
 func (s progressTestState) Volume() int               { return 50 }
 func (s progressTestState) Mode() types.Mode          { return types.PmListLoop }
 func (s progressTestState) Playlist() []structs.Song  { return []structs.Song{s.song} }
+
+func TestClickPlayModeCyclesThroughIntelligentMode(t *testing.T) {
+	seed := structs.Song{Id: 101, Name: "心动种子", Duration: 3 * time.Minute}
+	rec1 := structs.Song{Id: 201, Name: "心动推荐一", Duration: 3 * time.Minute}
+	rec2 := structs.Song{Id: 202, Name: "心动推荐二", Duration: 3 * time.Minute}
+	rec3 := structs.Song{Id: 203, Name: "心动续拉三", Duration: 3 * time.Minute}
+
+	prevCfg := configs.AppConfig
+	configs.AppConfig = &configs.Config{}
+	t.Cleanup(func() { configs.AppConfig = prevCfg })
+
+	opts := model.DefaultOptions()
+	opts.EnableStartup = false
+	opts.CenterEverything = true
+	opts.MainMenu = &pageLayoutTestMenu{}
+	opts.MainMenuTitle = &model.MenuItem{Title: "网易云音乐"}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	opts.TeaOptions = []tea.ProgramOption{
+		tea.WithContext(ctx),
+		tea.WithInput(nil),
+		tea.WithOutput(io.Discard),
+	}
+	app := model.NewApp(opts)
+	_ = app.Run()
+	netease := &Netease{App: app}
+
+	pm := playlist.NewPlaylistManager()
+	_ = pm.SetPlayMode(types.PmListLoop)
+	_ = pm.Initialize(0, []structs.Song{seed})
+	backend := &nowPlayingFakeBackend{state: types.Playing}
+
+	fetchCalls := 0
+	netease.player = &Player{
+		netease:           netease,
+		playlistManager:   pm,
+		playingPlaylistID: 99,
+		Player:            backend,
+		fetchIntelSongsFn: func(songID, playlistID int64) ([]structs.Song, error) {
+			fetchCalls++
+			if fetchCalls == 1 {
+				return []structs.Song{seed, rec1, rec2}, nil
+			}
+			return []structs.Song{rec2, rec3}, nil
+		},
+	}
+	netease.songInfoRenderer = NewSongInfoRenderer(netease, netease.player)
+	eh := NewEventHandler(netease)
+	netease.SetEventHandler(eh)
+
+	main := app.MustMain()
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	_, _ = netease.songInfoRenderer.View(app, main)
+
+	startCol, endCol, ok := netease.songInfoRenderer.ModeBounds()
+	if !ok || endCol-startCol < 6 {
+		t.Fatalf("expected valid centered ModeBounds, got (%d, %d, %v)", startCol, endCol, ok)
+	}
+	clickY := main.EffectiveWindowHeight(app) - PlayModeRowOffset
+	clickMsg := tea.MouseClickMsg{Button: tea.MouseLeft, X: startCol + 1, Y: clickY}
+
+	// Cycle through PmListLoop -> PmOrdered -> PmSingleLoop -> PmListRandom -> PmInfRandom -> PmIntelligent.
+	for _, want := range []types.Mode{
+		types.PmOrdered,
+		types.PmSingleLoop,
+		types.PmListRandom,
+		types.PmInfRandom,
+		types.PmIntelligent,
+	} {
+		handled, _, _ := eh.MouseMsgHandle(clickMsg, app)
+		if !handled {
+			t.Fatalf("expected play mode click handled at (%d,%d) before %v", clickMsg.X, clickMsg.Y, want)
+		}
+		if got := netease.player.Mode(); got != want {
+			t.Fatalf("Mode() after click = %v, want %v", got, want)
+		}
+	}
+
+	// Wait for async intelligence recommendation queue update keeping seed at index 0.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if len(netease.player.Playlist()) == 3 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := netease.player.Playlist(); len(got) != 3 || got[0].Id != seed.Id || got[1].Id != rec1.Id || got[2].Id != rec2.Id {
+		t.Fatalf("intelligent queue mismatch: %+v", got)
+	}
+
+	// Reaching the end of intelligent playlist appends fresh recommendations seamlessly.
+	_, _ = netease.player.playlistManager.NextSong(true)
+	_, _ = netease.player.playlistManager.NextSong(true)
+	if !netease.player.appendIntelligentRecommendations() {
+		t.Fatal("expected appendIntelligentRecommendations at end of queue to succeed")
+	}
+	if got := netease.player.Playlist(); len(got) != 4 || got[3].Id != rec3.Id {
+		t.Fatalf("expected deduplicated append rec3, got %+v", got)
+	}
+
+	// One more click switches cleanly out of PmIntelligent back to PmListLoop.
+	if handled, _, _ := eh.MouseMsgHandle(clickMsg, app); !handled || netease.player.Mode() != types.PmListLoop {
+		t.Fatalf("expected click on PmIntelligent to cycle back to PmListLoop, got %v", netease.player.Mode())
+	}
+}
+
+type footerFakeBackend struct {
+	nowPlayingFakeBackend
+	volume   int
+	seeked   time.Duration
+	curMusic player.URLMusic
+}
+
+func (f *footerFakeBackend) CurMusic() player.URLMusic { return f.curMusic }
+func (f *footerFakeBackend) Seek(d time.Duration)      { f.seeked = d }
+func (f *footerFakeBackend) Volume() int               { return f.volume }
+func (f *footerFakeBackend) SetVolume(v int)           { f.volume = v }
+
+func TestFooterThreeColumnPartitionAndControls(t *testing.T) {
+	prevCfg := configs.AppConfig
+	configs.AppConfig = &configs.Config{}
+	configs.AppConfig.Player.SongLevel = service.Standard
+	t.Cleanup(func() { configs.AppConfig = prevCfg })
+
+	app, netease := newFormPageTestApp(t)
+	pm := playlist.NewPlaylistManager()
+	songs := []structs.Song{
+		{Id: 1, Name: strings.Repeat("超长歌曲名", 10), Artists: []structs.Artist{{Name: strings.Repeat("超长歌手", 10)}}, Duration: 4 * time.Minute},
+		{Id: 2, Name: "下一首歌", Artists: []structs.Artist{{Name: "歌手二"}}, Duration: 3 * time.Minute},
+	}
+	_ = pm.SetPlayMode(types.PmListLoop)
+	_ = pm.Initialize(0, songs)
+	backend := &footerFakeBackend{
+		nowPlayingFakeBackend: nowPlayingFakeBackend{state: types.Playing},
+		volume:                75,
+		curMusic:              player.URLMusic{Song: songs[0]},
+	}
+
+	var persisted []service.SongQualityLevel
+	netease.persistQualityFn = func(q service.SongQualityLevel) error {
+		persisted = append(persisted, q)
+		return nil
+	}
+	netease.trackManager = track.NewManager(track.WithSongQuality(service.Standard))
+	netease.player = &Player{
+		netease:         netease,
+		playlistManager: pm,
+		Player:          backend,
+	}
+	netease.songInfoRenderer = NewSongInfoRenderer(netease, netease.player)
+	netease.progressRenderer = NewProgressRenderer(netease, netease.player)
+	eh := NewEventHandler(netease)
+	netease.SetEventHandler(eh)
+
+	main := app.MustMain()
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+	progView, progLines := netease.progressRenderer.View(app, main)
+	infoView, infoLines := netease.songInfoRenderer.View(app, main)
+
+	if progLines != ProgressBarLines || infoLines != SongInfoLines {
+		t.Fatalf("unexpected footer lines: prog=%d, info=%d", progLines, infoLines)
+	}
+	if w := runewidth.StringWidth(ansi.Strip(progView)); w != 90 {
+		t.Fatalf("progress width = %d, want 90", w)
+	}
+
+	infoRows := strings.Split(ansi.Strip(infoView), "\n")
+	if len(infoRows) != SongInfoLines {
+		t.Fatalf("content rows = %d, want %d", len(infoRows), SongInfoLines)
+	}
+	for i, row := range infoRows {
+		if w := runewidth.StringWidth(row); w != 90 {
+			t.Fatalf("content row %d width = %d, want 90", i, w)
+		}
+	}
+
+	leftMax := 90 / 3
+	centerMax := 90 / 3
+	for _, box := range netease.songInfoRenderer.hitBoxes {
+		switch box.element {
+		case PlaybarElementHeart, PlaybarElementSongName, PlaybarElementArtist:
+			if box.endCol > leftMax {
+				t.Fatalf("left element %v exceeded 1/3 bound (%d > %d)", box.element, box.endCol, leftMax)
+			}
+		case PlaybarElementMode, PlaybarElementPrev, PlaybarElementState, PlaybarElementNext:
+			if box.startCol < leftMax || box.endCol > leftMax+centerMax {
+				t.Fatalf("center element %v outside middle 1/3 [%d,%d): [%d,%d)", box.element, leftMax, leftMax+centerMax, box.startCol, box.endCol)
+			}
+		case PlaybarElementQuality, PlaybarElementMute:
+			if box.startCol < leftMax+centerMax || box.endCol > 90 {
+				t.Fatalf("right element %v outside right 1/3 [%d,90): [%d,%d)", box.element, leftMax+centerMax, box.startCol, box.endCol)
+			}
+		}
+	}
+
+	findHit := func(el PlaybarElement) (footerHitBox, bool) {
+		for _, box := range netease.songInfoRenderer.hitBoxes {
+			if box.element == el {
+				return box, true
+			}
+		}
+		return footerHitBox{}, false
+	}
+
+	contentRow0 := main.EffectiveWindowHeight(app) - PlayModeRowOffset
+
+	// Click quality switcher -> cycles Standard -> Higher.
+	qBox, ok := findHit(PlaybarElementQuality)
+	if !ok {
+		t.Fatal("missing PlaybarElementQuality hitbox")
+	}
+	if handled, _, _ := eh.MouseMsgHandle(tea.MouseClickMsg{Button: tea.MouseLeft, X: qBox.startCol, Y: contentRow0}, app); !handled {
+		t.Fatal("quality click was not handled")
+	}
+	if configs.AppConfig.Player.SongLevel != service.Higher {
+		t.Fatalf("SongLevel after click = %q, want %q", configs.AppConfig.Player.SongLevel, service.Higher)
+	}
+	if len(persisted) != 1 || persisted[0] != service.Higher {
+		t.Fatalf("persisted quality = %+v, want [higher]", persisted)
+	}
+
+	// Click mute toggle twice -> 0 then restores 75.
+	mBox, ok := findHit(PlaybarElementMute)
+	if !ok {
+		t.Fatal("missing PlaybarElementMute hitbox")
+	}
+	if handled, _, _ := eh.MouseMsgHandle(tea.MouseClickMsg{Button: tea.MouseLeft, X: mBox.startCol, Y: contentRow0}, app); !handled {
+		t.Fatal("mute click was not handled")
+	}
+	if !netease.player.IsMuted() || netease.player.Volume() != 0 {
+		t.Fatalf("after mute: muted=%v volume=%d, want true / 0", netease.player.IsMuted(), netease.player.Volume())
+	}
+	if handled, _, _ := eh.MouseMsgHandle(tea.MouseClickMsg{Button: tea.MouseLeft, X: mBox.startCol, Y: contentRow0}, app); !handled {
+		t.Fatal("unmute click was not handled")
+	}
+	if netease.player.IsMuted() || netease.player.Volume() != 75 {
+		t.Fatalf("after unmute: muted=%v volume=%d, want false / 75", netease.player.IsMuted(), netease.player.Volume())
+	}
+
+	// Click play/pause -> pauses.
+	sBox, ok := findHit(PlaybarElementState)
+	if !ok {
+		t.Fatal("missing PlaybarElementState hitbox")
+	}
+	if handled, _, _ := eh.MouseMsgHandle(tea.MouseClickMsg{Button: tea.MouseLeft, X: sBox.startCol, Y: contentRow0}, app); !handled {
+		t.Fatal("state toggle click was not handled")
+	}
+	if netease.player.State() != types.Paused {
+		t.Fatalf("player state = %v, want Paused", netease.player.State())
+	}
+
+	// Click progress bar at middle X -> seeks proportionally across full width.
+	progRow := main.EffectiveWindowHeight(app) - ProgressBarRowOffset
+	if handled, _, _ := eh.MouseMsgHandle(tea.MouseClickMsg{Button: tea.MouseLeft, X: 45, Y: progRow}, app); !handled {
+		t.Fatal("progress seek click was not handled")
+	}
+	if backend.seeked != 2*time.Minute {
+		t.Fatalf("seeked = %v, want 2m0s", backend.seeked)
+	}
+}

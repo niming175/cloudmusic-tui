@@ -27,16 +27,16 @@ const LastfmAuthPageType model.PageType = "lastfm_auth"
 type LastfmAuthPage struct {
 	netease *Netease
 
-	menuTitle     *model.MenuItem
-	index         int
-	accountInput  textinput.Model
-	passwordInput textinput.Model
-	submitButton  string
-	browserButton string
-	qrAuthButton  string
+	menuTitle       *model.MenuItem
+	index           int
+	accountInput    textinput.Model
+	passwordInput   textinput.Model
+	submitButton    string
+	browserButton   string
+	qrAuthButton    string
 	browserAuthStep int
-	tips          string
-	AfterAction   func()
+	tips            string
+	AfterAction     func()
 
 	submitIndex  int
 	qrAuthIndex  int

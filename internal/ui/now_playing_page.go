@@ -15,7 +15,6 @@ import (
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/keybindings"
-	"github.com/go-musicfox/go-musicfox/internal/types"
 )
 
 const (
@@ -204,7 +203,7 @@ func (p *NowPlayingPage) Update(msg tea.Msg, a *model.App) (model.Page, tea.Cmd)
 		}
 		if p.netease.eventHandler != nil {
 			_, newPage, cmd := p.netease.eventHandler.MouseMsgHandle(m, a)
-			if newPage != nil && newPage != main {
+			if newPage != nil {
 				return newPage, cmd
 			}
 			return p, cmd
@@ -219,18 +218,7 @@ func (p *NowPlayingPage) Update(msg tea.Msg, a *model.App) (model.Page, tea.Cmd)
 }
 
 func (p *NowPlayingPage) toggleCurrentPlayback() {
-	player := p.netease.player
-	if player == nil || player.CurSongIndex() >= len(player.Playlist()) {
-		return
-	}
-	switch player.State() {
-	case types.Paused:
-		player.Resume()
-	case types.Playing:
-		player.Pause()
-	case types.Stopped:
-		player.StartPlay()
-	}
+	p.netease.toggleCurrentPlayback()
 }
 
 func (p *NowPlayingPage) View(a *model.App) string {
@@ -261,7 +249,7 @@ func (p *NowPlayingPage) View(a *model.App) string {
 	if p.netease.progressRenderer != nil {
 		progressView, _ = p.netease.progressRenderer.View(a, main)
 	}
-	bottomPlaybar := layout.JoinVertical(lipgloss.Left, songInfoView, progressView)
+	bottomPlaybar := layout.JoinVertical(lipgloss.Left, progressView, songInfoView)
 	bottomPlaybarH := lipgloss.Height(bottomPlaybar)
 
 	targetBodyH := h - bottomStatusH

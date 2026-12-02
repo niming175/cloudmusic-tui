@@ -2,11 +2,16 @@ package ui
 
 import (
 	"context"
+	"fmt"
+	"image/color"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 
+	"charm.land/lipgloss/v2"
+	"github.com/anhoder/foxful-cli/style"
+	"github.com/anhoder/foxful-cli/util"
 	"github.com/mattn/go-runewidth"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
@@ -28,20 +33,22 @@ type tmuxOptionBackup struct {
 // session without modifying ~/.tmux.conf, restoring the original status bar
 // when paused, stopped, or closed.
 type tmuxLyricsController struct {
-	cfg      configs.TmuxLyricsConfig
-	inTmux   bool
-	tmuxPane string
-	runTmux  tmuxCommandRunner
+	cfg          configs.TmuxLyricsConfig
+	inTmux       bool
+	tmuxPane     string
+	runTmux      tmuxCommandRunner
+	primaryHexFn func() string
 
-	mu          sync.Mutex
-	closed      bool
-	lastSent    string
-	hasSent     bool
-	pendingText string
-	hasPending  bool
-	notifyCh    chan struct{}
-	doneCh      chan struct{}
-	started     bool
+	mu              sync.Mutex
+	closed          bool
+	lastSent        string
+	hasSent         bool
+	pendingText     string
+	pendingDisplayW int
+	hasPending      bool
+	notifyCh        chan struct{}
+	doneCh          chan struct{}
+	started         bool
 
 	sessionID     string
 	statusBackup  tmuxOptionBackup
@@ -60,12 +67,13 @@ func newTmuxLyricsControllerWithDeps(cfg configs.TmuxLyricsConfig, inTmux bool, 
 		runner = kitty.RunTmuxCommand
 	}
 	return &tmuxLyricsController{
-		cfg:      cfg,
-		inTmux:   inTmux,
-		tmuxPane: tmuxPane,
-		runTmux:  runner,
-		notifyCh: make(chan struct{}, 1),
-		doneCh:   make(chan struct{}),
+		cfg:          cfg,
+		inTmux:       inTmux,
+		tmuxPane:     tmuxPane,
+		runTmux:      runner,
+		primaryHexFn: resolveThemePrimaryHex,
+		notifyCh:     make(chan struct{}, 1),
+		doneCh:       make(chan struct{}),
 	}
 }
 
@@ -79,7 +87,7 @@ func (c *tmuxLyricsController) Update(state types.State, songName, lyricText str
 	if !c.isEnabled() {
 		return
 	}
-	next := c.formatStatusSegment(state, songName, lyricText)
+	next, displayW := c.formatStatusSegment(state, songName, lyricText)
 
 	c.mu.Lock()
 	if c.closed {
@@ -95,6 +103,7 @@ func (c *tmuxLyricsController) Update(state types.State, songName, lyricText str
 		return
 	}
 	c.pendingText = next
+	c.pendingDisplayW = displayW
 	c.hasPending = true
 	if !c.started {
 		c.started = true
@@ -156,10 +165,11 @@ func (c *tmuxLyricsController) workerLoop() {
 				break
 			}
 			text := c.pendingText
+			displayW := c.pendingDisplayW
 			c.hasPending = false
 			c.mu.Unlock()
 
-			c.applySegment(text)
+			c.applySegment(text, displayW)
 
 			c.mu.Lock()
 			c.lastSent = text
@@ -169,15 +179,15 @@ func (c *tmuxLyricsController) workerLoop() {
 	}
 }
 
-func (c *tmuxLyricsController) formatStatusSegment(state types.State, songName, lyricText string) string {
+func (c *tmuxLyricsController) formatStatusSegment(state types.State, songName, lyricText string) (segment string, displayWidth int) {
 	switch state {
 	case types.Playing:
 	case types.Paused:
 		if c.cfg.HideOnPause {
-			return ""
+			return "", 0
 		}
 	default:
-		return ""
+		return "", 0
 	}
 
 	raw := sanitizeSingleLineLyric(lyricText)
@@ -185,19 +195,49 @@ func (c *tmuxLyricsController) formatStatusSegment(state types.State, songName, 
 		raw = sanitizeSingleLineLyric(songName)
 	}
 	if raw == "" {
-		return ""
+		return "", 0
 	}
 
-	prefix := "♪ "
-	if state == types.Paused {
-		prefix = "❚❚ "
-	}
+	maxW := max(4, c.cfg.EffectiveMaxWidth())
+	truncated := runewidth.Truncate(raw, maxW, "...")
+	displayWidth = runewidth.StringWidth(truncated)
+	escaped := escapeTmuxFormat(truncated)
 
-	maxW := c.cfg.EffectiveMaxWidth()
-	prefixW := runewidth.StringWidth(prefix)
-	bodyMax := max(4, maxW-prefixW)
-	truncated := runewidth.Truncate(raw, bodyMax, "...")
-	return prefix + escapeTmuxFormat(truncated)
+	var fgHex string
+	if c.primaryHexFn != nil {
+		fgHex = c.primaryHexFn()
+	}
+	if fgHex != "" {
+		return fmt.Sprintf("#[fg=%s]%s#[fg=default]", fgHex, escaped), displayWidth
+	}
+	return escaped, displayWidth
+}
+
+func resolveThemePrimaryHex() string {
+	for _, c := range []color.Color{
+		style.CurrentStyleSet().Prompt.GetForeground(),
+		style.CurrentStyleSet().Title.GetForeground(),
+		util.GetPrimaryColor(),
+	} {
+		if hex, ok := colorToHex(c); ok {
+			return hex
+		}
+	}
+	return ""
+}
+
+func colorToHex(c color.Color) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	if _, noColor := c.(lipgloss.NoColor); noColor {
+		return "", false
+	}
+	r, g, b, a := c.RGBA()
+	if a == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("#%02X%02X%02X", uint8(r>>8), uint8(g>>8), uint8(b>>8)), true
 }
 
 func sanitizeSingleLineLyric(s string) string {
@@ -283,7 +323,7 @@ func (c *tmuxLyricsController) captureOptionBackup(sessionID, optName string) tm
 	return backup
 }
 
-func (c *tmuxLyricsController) applySegment(segment string) {
+func (c *tmuxLyricsController) applySegment(segment string, segDisplayW int) {
 	if segment == "" {
 		c.restore()
 		return
@@ -308,7 +348,6 @@ func (c *tmuxLyricsController) applySegment(segment string) {
 	if parsed, err := strconv.Atoi(strings.TrimSpace(c.lengthBackup.baseEffective)); err == nil && parsed > 0 {
 		baseLen = parsed
 	}
-	segDisplayW := runewidth.StringWidth(strings.ReplaceAll(segment, "##", "#"))
 	targetLen := baseLen + segDisplayW + 2
 
 	_, _ = c.runTmux(context.Background(), "set-option", "-t", c.sessionID, lenOptName, strconv.Itoa(targetLen))

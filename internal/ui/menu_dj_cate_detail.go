@@ -47,10 +47,10 @@ func (m *DjCategoryDetailMenu) SubMenu(_ *model.App, index int) model.Menu {
 }
 
 func (m *DjCategoryDetailMenu) ItemToShare(index int) any {
-		if index >= 0 && index < len(m.radios) {
-			return m.radios[index]
-		}
-		return  nil
+	if index >= 0 && index < len(m.radios) {
+		return m.radios[index]
+	}
+	return nil
 }
 
 func (m *DjCategoryDetailMenu) BeforeEnterMenuHook() model.Hook {
