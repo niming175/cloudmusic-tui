@@ -170,6 +170,7 @@ func (p *NowPlayingPage) Update(msg tea.Msg, a *model.App) (model.Page, tea.Cmd)
 
 	case tea.MouseMsg:
 		mouse := m.Mouse()
+		var leaveLoadMore bool
 		switch m.(type) {
 		case tea.MouseWheelMsg:
 			if p.commentPanel != nil {
@@ -190,23 +191,39 @@ func (p *NowPlayingPage) Update(msg tea.Msg, a *model.App) (model.Page, tea.Cmd)
 		case tea.MouseClickMsg:
 			if mouse.Button == tea.MouseLeft && p.loadMoreBox.hit(mouse.X, mouse.Y) && p.commentPanel != nil {
 				if p.commentPanel.loadMore() {
-					return p, a.RerenderCmd(false)
+					p.loadMoreHovered = false
+					return p, tea.Batch(a.SetMousePointer("default"), a.RerenderCmd(false))
 				}
 				return p, nil
 			}
 		case tea.MouseMotionMsg:
-			hovered := p.loadMoreBox.hit(mouse.X, mouse.Y)
-			if hovered != p.loadMoreHovered {
-				p.loadMoreHovered = hovered
-				return p, a.RerenderCmd(false)
+			if p.loadMoreBox.hit(mouse.X, mouse.Y) && p.commentPanel != nil {
+				pointerCmd := a.SetMousePointer("pointer")
+				if !p.loadMoreHovered || p.netease.playbarHoveredElement != PlaybarElementNone {
+					p.loadMoreHovered = true
+					p.netease.playbarHoveredElement = PlaybarElementNone
+					return p, tea.Batch(pointerCmd, a.RerenderCmd(false))
+				}
+				return p, pointerCmd
 			}
+			leaveLoadMore = p.loadMoreHovered
+			p.loadMoreHovered = false
 		}
 		if p.netease.eventHandler != nil {
-			_, newPage, cmd := p.netease.eventHandler.MouseMsgHandle(m, a)
+			handled, newPage, cmd := p.netease.eventHandler.MouseMsgHandle(m, a)
+			if leaveLoadMore {
+				if !handled {
+					cmd = tea.Batch(cmd, a.SetMousePointer("default"))
+				}
+				cmd = tea.Batch(cmd, a.RerenderCmd(false))
+			}
 			if newPage != nil {
 				return newPage, cmd
 			}
 			return p, cmd
+		}
+		if leaveLoadMore {
+			return p, tea.Batch(a.SetMousePointer("default"), a.RerenderCmd(false))
 		}
 		return p, nil
 

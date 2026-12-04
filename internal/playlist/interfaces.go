@@ -11,6 +11,9 @@ type PlaylistManager interface {
 	// Initialize 初始化播放列表和当前播放索引
 	Initialize(index int, playlist []structs.Song) error
 
+	// InitializeIfCurrent replaces the queue if the playback mode and current song still match.
+	InitializeIfCurrent(mode types.Mode, songID int64, index int, songs []structs.Song) bool
+
 	// SupportedPlayModes 获取支持的播放模式
 	SupportedPlayModes() []types.Mode
 

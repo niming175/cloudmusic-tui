@@ -197,9 +197,10 @@ func TestThemeSwitchInvalidatesRendererCaches(t *testing.T) {
 		t.Fatal("progress view unchanged after theme switch; stale cache replayed old colors")
 	}
 
-	// The repainted frames must carry the NEW background, not the old one.
-	assertRowBackground(t, netease, songView2, secondBg, "song-info")
-	assertRowBackground(t, netease, progView2, secondBg, "progress")
+	// The repainted frames use the darker shade of the new theme background.
+	wantPlaybarBg := lipgloss.Color("#34291B")
+	assertRowBackground(t, netease, songView2, wantPlaybarBg, "song-info")
+	assertRowBackground(t, netease, progView2, wantPlaybarBg, "progress")
 }
 
 func assertRowBackground(t *testing.T, netease *Netease, view string, want color.Color, label string) {

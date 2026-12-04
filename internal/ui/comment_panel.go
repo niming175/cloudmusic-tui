@@ -44,6 +44,7 @@ type commentPanel struct {
 	loadedSongID   int64
 	fetchingSongID int64
 	comments       []structs.Comment
+	total          *int64
 	hasMore        bool
 	nextOffset     int
 	loadingMore    bool
@@ -92,6 +93,7 @@ func (cp *commentPanel) ensureSongLoaded(songID int64) commentSnapshot {
 		if cp.loadedSongID != 0 {
 			cp.loadedSongID = 0
 			cp.comments = nil
+			cp.total = nil
 			cp.hasMore = false
 			cp.nextOffset = 0
 			cp.loadingMore = false
@@ -101,6 +103,7 @@ func (cp *commentPanel) ensureSongLoaded(songID int64) commentSnapshot {
 		return commentSnapshot{}
 	}
 
+	cp.requestSongLocked(songID)
 	if cp.loadedSongID == songID {
 		out := make([]structs.Comment, len(cp.comments))
 		copy(out, cp.comments)
@@ -112,13 +115,26 @@ func (cp *commentPanel) ensureSongLoaded(songID int64) commentSnapshot {
 		}
 	}
 
-	if cp.fetchingSongID == songID {
-		return commentSnapshot{loading: true}
+	return commentSnapshot{loading: true}
+}
+
+func (cp *commentPanel) totalForSong(songID int64) *int64 {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+
+	cp.requestSongLocked(songID)
+	return cp.total
+}
+
+func (cp *commentPanel) requestSongLocked(songID int64) {
+	if cp.loadedSongID == songID || cp.fetchingSongID == songID {
+		return
 	}
 
 	cp.fetchingSongID = songID
 	cp.loadedSongID = 0
 	cp.comments = nil
+	cp.total = nil
 	cp.hasMore = false
 	cp.nextOffset = 0
 	cp.loadingMore = false
@@ -147,6 +163,7 @@ func (cp *commentPanel) ensureSongLoaded(songID int64) commentSnapshot {
 			cp.fetchFailed = err != nil
 			if err == nil {
 				cp.comments = page.Comments
+				cp.total = page.Total
 				cp.hasMore = page.HasMore
 				cp.nextOffset = commentFetchPage
 			} else {
@@ -160,8 +177,6 @@ func (cp *commentPanel) ensureSongLoaded(songID int64) commentSnapshot {
 			cp.netease.Rerender(false)
 		}
 	}(songID)
-
-	return commentSnapshot{loading: true}
 }
 
 func (cp *commentPanel) loadMore() bool {

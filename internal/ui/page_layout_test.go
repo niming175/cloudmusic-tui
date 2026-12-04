@@ -77,7 +77,7 @@ func TestStandalonePageMenuTitleMatchesMainPageRow(t *testing.T) {
 	}
 }
 
-func TestTopStatusBarKeepsProgressBarOnLastRow(t *testing.T) {
+func TestTopStatusBarKeepsBottomPaddingBelowPlaybackTime(t *testing.T) {
 	tests := []struct {
 		name   string
 		width  int
@@ -89,14 +89,14 @@ func TestTopStatusBarKeepsProgressBarOnLastRow(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if row := renderTopStatusProgressBarRow(t, tt.width, tt.height); row != tt.height-1 {
-				t.Fatalf("progress bar row = %d, want last terminal row %d", row, tt.height-1)
+			if row := renderTopStatusPlaybackTimeRow(t, tt.width, tt.height); row != tt.height-1-PlaybarBottomPadding {
+				t.Fatalf("playback time row = %d, want %d above bottom padding", row, tt.height-1-PlaybarBottomPadding)
 			}
 		})
 	}
 }
 
-func renderTopStatusProgressBarRow(t *testing.T, width, height int) int {
+func renderTopStatusPlaybackTimeRow(t *testing.T, width, height int) int {
 	t.Helper()
 
 	previousConfig := configs.AppConfig

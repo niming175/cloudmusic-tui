@@ -22,6 +22,7 @@ type Comment struct {
 type CommentPage struct {
 	Comments []Comment
 	HasMore  bool
+	Total    *int64
 }
 
 // NewCommentPageFromJson parses a paginated NetEase song comment response.
@@ -33,6 +34,9 @@ func NewCommentPageFromJson(data []byte, includeHot bool) (CommentPage, error) {
 	}
 
 	var page CommentPage
+	if total, err := jsonparser.GetInt(data, "total"); err == nil && total >= 0 {
+		page.Total = &total
+	}
 	seen := make(map[int64]struct{})
 	if includeHot {
 		for _, c := range parseCommentArray(data, "hotComments") {

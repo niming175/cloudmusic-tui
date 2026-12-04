@@ -8,6 +8,32 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/types"
 )
 
+func TestInitializeIfCurrentRejectsRecommendationsAfterSkipping(t *testing.T) {
+	manager := NewPlaylistManager()
+	songs := []structs.Song{{Id: 1}, {Id: 2}}
+	if err := manager.SetPlayMode(types.PmIntelligent); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Initialize(0, songs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.NextSong(true); err != nil {
+		t.Fatal(err)
+	}
+
+	recommendations := []structs.Song{{Id: 1}, {Id: 3}}
+	if manager.InitializeIfCurrent(types.PmIntelligent, 1, 0, recommendations) {
+		t.Fatal("replaced the queue after a manual skip")
+	}
+	current, err := manager.GetCurrentSong()
+	if err != nil || current.Id != 2 {
+		t.Fatalf("current song = %d, err = %v, want song 2", current.Id, err)
+	}
+	if got := manager.GetPlaylist(); len(got) != 2 || got[1].Id != 2 {
+		t.Fatalf("queue changed: %+v", got)
+	}
+}
+
 // TestNewPlaylistManager 测试创建新的播放列表管理器
 func TestNewPlaylistManager(t *testing.T) {
 	manager := NewPlaylistManager()

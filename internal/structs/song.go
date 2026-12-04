@@ -12,6 +12,7 @@ type Song struct {
 	Id               int64         `json:"id"`
 	Name             string        `json:"name"`
 	Alias            string        `json:"alias,omitempty"`
+	VIP              bool          `json:"vip,omitempty"`
 	Alg              string        `json:"alg"` // 每日推荐，私人FM回传使用
 	Duration         time.Duration `json:"duration"`
 	Artists          []Artist      `json:"artists"`
@@ -44,6 +45,11 @@ func parseAliasFromJson(data []byte, keys ...string) string {
 	return strings.Join(aliases, " / ")
 }
 
+func isVIPSong(data []byte, keys ...string) bool {
+	fee, err := jsonparser.GetInt(data, keys...)
+	return err == nil && fee == 1
+}
+
 // NewSongFromShortNameSongsJson 从歌单获取数据
 func NewSongFromShortNameSongsJson(json []byte) (Song, error) {
 	var song Song
@@ -61,6 +67,7 @@ func NewSongFromShortNameSongsJson(json []byte) (Song, error) {
 		song.Name = name
 	}
 	song.Alias = parseAliasFromJson(json, "alia")
+	song.VIP = isVIPSong(json, "fee")
 	if alg, err := jsonparser.GetString(json, "alg"); err == nil {
 		song.Alg = alg
 	}
@@ -98,6 +105,7 @@ func NewSongFromCommonJson(json []byte) (Song, error) {
 	if name, err := jsonparser.GetString(json, "name"); err == nil {
 		song.Name = name
 	}
+	song.VIP = isVIPSong(json, "fee")
 	song.Alias = parseAliasFromJson(json, "alias")
 	if song.Alias == "" {
 		song.Alias = parseAliasFromJson(json, "alia")
@@ -140,6 +148,7 @@ func NewSongFromIntelligenceJson(json []byte) (Song, error) {
 		song.Name = name
 	}
 	song.Alias = parseAliasFromJson(json, "songInfo", "alia")
+	song.VIP = isVIPSong(json, "songInfo", "fee")
 	if duration, err := jsonparser.GetInt(json, "songInfo", "dt"); err == nil {
 		song.Duration = time.Millisecond * time.Duration(duration)
 	}
@@ -241,6 +250,7 @@ func NewSongFromCloudJson(json []byte) (Song, error) {
 		song.Name = name
 	}
 	song.Alias = parseAliasFromJson(json, "simpleSong", "alia")
+	song.VIP = isVIPSong(json, "simpleSong", "fee")
 	if duration, err := jsonparser.GetInt(json, "simpleSong", "dt"); err == nil {
 		song.Duration = time.Millisecond * time.Duration(duration)
 	}

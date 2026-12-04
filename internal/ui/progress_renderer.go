@@ -14,9 +14,9 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 )
 
-// brailleTwoRowDots renders two horizontal rows of Braille dots within one
-// terminal cell (dots 2,3,5,6 -> U+2836 "⠶").
-const brailleTwoRowDots = "\u2836"
+// progressBarCell paints the top quarter with the progress color and the
+// rest of the cell with the playbar background.
+const progressBarCell = "🮂"
 
 // ProgressRenderer is a dedicated UI component for rendering the playback progress bar.
 type ProgressRenderer struct {
@@ -98,7 +98,7 @@ func (r *ProgressRenderer) View(a *model.App, main *model.Main) (view string, li
 	}
 
 	ss := style.CurrentStyleSet()
-	appBg := ss.AppBackground.GetBackground()
+	background := lipgloss.NewStyle().Background(playbarBackground())
 	primaryColor := util.GetPrimaryColor()
 	mutedColor := ss.Muted.GetForeground()
 	if mutedColor == nil {
@@ -111,11 +111,7 @@ func (r *ProgressRenderer) View(a *model.App, main *model.Main) (view string, li
 	}
 
 	renderCells := func(count int, fg color.Color) string {
-		s := lipgloss.NewStyle().Foreground(fg)
-		if appBg != nil {
-			s = s.Background(appBg)
-		}
-		return s.Render(strings.Repeat(brailleTwoRowDots, count))
+		return background.Foreground(fg).Render(strings.Repeat(progressBarCell, count))
 	}
 
 	var b strings.Builder

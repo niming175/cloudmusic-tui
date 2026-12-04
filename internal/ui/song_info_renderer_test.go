@@ -23,6 +23,54 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/types"
 )
 
+func TestSongInfoShowsVIPAndCommentCount(t *testing.T) {
+	app, netease := newFormPageTestApp(t)
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	total := int64(42)
+	netease.nowPlayingPage = &NowPlayingPage{
+		commentPanel: &commentPanel{loadedSongID: 1, total: &total},
+	}
+	const title = "测试歌曲 [vip]"
+	const artist = "歌手"
+	song := structs.Song{
+		Id: 1, Name: "测试歌曲", VIP: true,
+		Artists: []structs.Artist{{Name: artist}},
+	}
+	renderer := NewSongInfoRenderer(netease, songInfoTestState{song: song})
+	favoriteTotal := int64(1234)
+	renderer.favoriteRequest = &song.Id
+	renderer.favoriteTotal = &favoriteTotal
+	view, _ := renderer.View(app, app.MustMain())
+	rows := strings.Split(ansi.Strip(view), "\n")
+	artistGap := strings.Repeat(" ", runewidth.StringWidth(title)-runewidth.StringWidth(artist)+2)
+	if len(rows) != SongInfoLines ||
+		!strings.HasPrefix(rows[0], "  "+title+"  "+strings.TrimSuffix(favoriteIconTop, "⠀⠀")+"1234 "+strings.TrimSuffix(commentIconTop, "⠀ ")+"42") ||
+		!strings.HasPrefix(rows[1], "  "+artist+artistGap+favoriteIconBottom+"   "+commentIconBottom) {
+		t.Fatalf("unexpected playbar: %q", rows)
+	}
+	heartCol := runewidth.StringWidth("  "+title+"  ") + 1
+	for row := range SongInfoContentLines {
+		if got := renderer.HitTest(row, heartCol); got != PlaybarElementHeart {
+			t.Fatalf("heart hit on row %d = %v", row, got)
+		}
+	}
+
+	song.VIP = false
+	renderer.state = songInfoTestState{song: song}
+	view, _ = renderer.View(app, app.MustMain())
+	if strings.Contains(ansi.Strip(view), " [vip]") {
+		t.Fatalf("non-VIP track displays badge: %q", view)
+	}
+
+	song.VIP = true
+	renderer.state = songInfoTestState{song: song}
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 48, Height: 24})
+	view, _ = renderer.View(app, app.MustMain())
+	if !strings.Contains(ansi.Strip(view), "♥ 1234 💬 42") {
+		t.Fatalf("compact playbar is missing controls: %q", view)
+	}
+}
+
 func TestSongInfoHoverDoesNotLeakANSISequences(t *testing.T) {
 	app, netease := newFormPageTestApp(t)
 	song := structs.Song{
@@ -73,11 +121,7 @@ func TestSongInfoHoverDoesNotLeakANSISequences(t *testing.T) {
 	}
 }
 
-// TestSongInfoPaintsAppBackgroundOnGlyphs verifies that, when a theme sets an
-// app background color, the song info text glyph cells carry that background
-// (component→app→transparent chain) instead of leaving transparent cells that
-// would reveal content drawn beneath the TUI (e.g. the cover image).
-func TestSongInfoPaintsAppBackgroundOnGlyphs(t *testing.T) {
+func TestSongInfoPaintsDarkerBackgroundOnGlyphs(t *testing.T) {
 	app, netease := newFormPageTestApp(t)
 
 	appBg := lipgloss.Color("#1E1E2E")
@@ -108,15 +152,13 @@ func TestSongInfoPaintsAppBackgroundOnGlyphs(t *testing.T) {
 		t.Fatalf("song name glyph cell has transparent background; " +
 			"cover image would bleed through the text")
 	}
-	if !colorsEqual(cell.Style.Bg, appBg) {
-		t.Fatalf("song name glyph background = %v, want app background %v", cell.Style.Bg, appBg)
+	wantBg := lipgloss.Color("#1B1B29")
+	if !colorsEqual(cell.Style.Bg, wantBg) {
+		t.Fatalf("song name glyph background = %v, want %v", cell.Style.Bg, wantBg)
 	}
 }
 
-// TestSongInfoFillsEntireRowWithAppBackground verifies that the whole song-info
-// content row — including the trailing padding after the artist name — carries
-// the app background, so no cell at the right edge stays transparent.
-func TestSongInfoFillsEntireRowWithAppBackground(t *testing.T) {
+func TestSongInfoFillsEntireRowWithDarkerBackground(t *testing.T) {
 	app, netease := newFormPageTestApp(t)
 
 	appBg := lipgloss.Color("#1E1E2E")
@@ -135,23 +177,27 @@ func TestSongInfoFillsEntireRowWithAppBackground(t *testing.T) {
 	// Inspect both content rows across full terminal width.
 	screen := formStyledScreen(view)
 	width := netease.WindowWidth()
-	for y := 0; y < SongInfoLines; y++ {
+	for y := 0; y < SongInfoContentLines; y++ {
 		for x := 0; x < width; x++ {
 			cell := screen.CellAt(x, y)
 			if cell == nil || cell.Width == 0 {
 				continue
 			}
-			if cell.Style.Bg == nil {
-				t.Fatalf("song-info cell (%d,%d) content=%q has transparent background; "+
-					"cover image would bleed through the trailing padding", x, y, cell.Content)
+			if !colorsEqual(cell.Style.Bg, lipgloss.Color("#1B1B29")) {
+				t.Fatalf("song-info cell (%d,%d) background = %v, want #1B1B29", x, y, cell.Style.Bg)
 			}
+		}
+	}
+
+	for x := 0; x < width; x++ {
+		cell := screen.CellAt(x, SongInfoContentLines)
+		if cell == nil || !colorsEqual(cell.Style.Fg, lipgloss.Color("#1B1B29")) || !colorsEqual(cell.Style.Bg, appBg) {
+			t.Fatalf("bottom padding cell %d must use the playbar color above the app background: %v", x, cell)
 		}
 	}
 }
 
-// TestProgressTimePaintsAppBackground verifies that the full-width Braille
-// progress bar and footer time display carry the app background with no transparent cell.
-func TestProgressTimePaintsAppBackground(t *testing.T) {
+func TestProgressPaintsDarkerBackground(t *testing.T) {
 	app, netease := newFormPageTestApp(t)
 
 	appBg := lipgloss.Color("#1E1E2E")
@@ -171,8 +217,8 @@ func TestProgressTimePaintsAppBackground(t *testing.T) {
 	if runewidth.StringWidth(plain) != netease.WindowWidth() {
 		t.Fatalf("progress width = %d, want full width %d", runewidth.StringWidth(plain), netease.WindowWidth())
 	}
-	if !strings.Contains(plain, brailleTwoRowDots) {
-		t.Fatalf("progress view missing braille dots: %q", plain)
+	if plain != strings.Repeat("🮂", netease.WindowWidth()) {
+		t.Fatalf("progress view must use upper quarter blocks: %q", plain)
 	}
 
 	screen := formStyledScreen(view)
@@ -182,9 +228,8 @@ func TestProgressTimePaintsAppBackground(t *testing.T) {
 		if cell == nil || cell.Width == 0 {
 			continue
 		}
-		if cell.Style.Bg == nil {
-			t.Fatalf("progress cell (%d,0) content=%q has transparent background; "+
-				"cover image would bleed through the progress row", x, cell.Content)
+		if !colorsEqual(cell.Style.Bg, lipgloss.Color("#1B1B29")) {
+			t.Fatalf("progress cell (%d,0) background = %v, want #1B1B29", x, cell.Style.Bg)
 		}
 	}
 
@@ -381,35 +426,42 @@ func TestFooterThreeColumnPartitionAndControls(t *testing.T) {
 	if progLines != ProgressBarLines || infoLines != SongInfoLines {
 		t.Fatalf("unexpected footer lines: prog=%d, info=%d", progLines, infoLines)
 	}
-	if w := runewidth.StringWidth(ansi.Strip(progView)); w != 90 {
-		t.Fatalf("progress width = %d, want 90", w)
+	if plain := ansi.Strip(progView); plain != strings.Repeat("🮂", 90) {
+		t.Fatalf("progress row does not span the full window: %q", plain)
 	}
 
 	infoRows := strings.Split(ansi.Strip(infoView), "\n")
 	if len(infoRows) != SongInfoLines {
 		t.Fatalf("content rows = %d, want %d", len(infoRows), SongInfoLines)
 	}
-	for i, row := range infoRows {
+	for i, row := range infoRows[:SongInfoContentLines] {
 		if w := runewidth.StringWidth(row); w != 90 {
 			t.Fatalf("content row %d width = %d, want 90", i, w)
 		}
+		if !strings.HasPrefix(row, "  ") || !strings.HasSuffix(row, "  ") {
+			t.Fatalf("content row %d does not have two columns of padding: %q", i, row)
+		}
 	}
 
-	leftMax := 90 / 3
-	centerMax := 90 / 3
+	if infoRows[SongInfoContentLines] != strings.Repeat("▀", 90) {
+		t.Fatalf("bottom padding row must use upper half blocks: %q", infoRows[SongInfoContentLines])
+	}
+
+	const leftEnd = 2 + 86/2
+	const centerEnd = leftEnd + 86/3
 	for _, box := range netease.songInfoRenderer.hitBoxes {
 		switch box.element {
 		case PlaybarElementHeart, PlaybarElementSongName, PlaybarElementArtist:
-			if box.endCol > leftMax {
-				t.Fatalf("left element %v exceeded 1/3 bound (%d > %d)", box.element, box.endCol, leftMax)
+			if box.startCol < 2 || box.endCol > leftEnd {
+				t.Fatalf("left element outside its content column: %+v", box)
 			}
 		case PlaybarElementMode, PlaybarElementPrev, PlaybarElementState, PlaybarElementNext:
-			if box.startCol < leftMax || box.endCol > leftMax+centerMax {
-				t.Fatalf("center element %v outside middle 1/3 [%d,%d): [%d,%d)", box.element, leftMax, leftMax+centerMax, box.startCol, box.endCol)
+			if box.startCol < leftEnd || box.endCol > centerEnd {
+				t.Fatalf("center element outside its content column: %+v", box)
 			}
 		case PlaybarElementQuality, PlaybarElementMute:
-			if box.startCol < leftMax+centerMax || box.endCol > 90 {
-				t.Fatalf("right element %v outside right 1/3 [%d,90): [%d,%d)", box.element, leftMax+centerMax, box.startCol, box.endCol)
+			if box.startCol < centerEnd || box.endCol > 88 {
+				t.Fatalf("right element outside its content column: %+v", box)
 			}
 		}
 	}
@@ -424,6 +476,10 @@ func TestFooterThreeColumnPartitionAndControls(t *testing.T) {
 	}
 
 	contentRow0 := main.EffectiveWindowHeight(app) - PlayModeRowOffset
+	paddingRow := contentRow0 + SongInfoContentLines
+	if handled, _, _ := eh.handlePlayerBarClick(tea.MouseClickMsg{Button: tea.MouseLeft, X: 2, Y: paddingRow}, app, main); handled {
+		t.Fatal("bottom padding handled a playbar click")
+	}
 
 	// Click quality switcher -> cycles Standard -> Higher.
 	qBox, ok := findHit(PlaybarElementQuality)
@@ -470,12 +526,20 @@ func TestFooterThreeColumnPartitionAndControls(t *testing.T) {
 		t.Fatalf("player state = %v, want Paused", netease.player.State())
 	}
 
-	// Click progress bar at middle X -> seeks proportionally across full width.
 	progRow := main.EffectiveWindowHeight(app) - ProgressBarRowOffset
-	if handled, _, _ := eh.MouseMsgHandle(tea.MouseClickMsg{Button: tea.MouseLeft, X: 45, Y: progRow}, app); !handled {
-		t.Fatal("progress seek click was not handled")
-	}
-	if backend.seeked != 2*time.Minute {
-		t.Fatalf("seeked = %v, want 2m0s", backend.seeked)
+	for _, tc := range []struct {
+		x    int
+		want time.Duration
+	}{
+		{0, 0},
+		{23, 61 * time.Second},
+		{89, 237 * time.Second},
+	} {
+		if handled, _, _ := eh.MouseMsgHandle(tea.MouseClickMsg{Button: tea.MouseLeft, X: tc.x, Y: progRow}, app); !handled {
+			t.Fatalf("progress seek click at column %d was not handled", tc.x)
+		}
+		if backend.seeked != tc.want {
+			t.Fatalf("seek at column %d = %v, want %v", tc.x, backend.seeked, tc.want)
+		}
 	}
 }

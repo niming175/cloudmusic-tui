@@ -401,6 +401,9 @@ func (p *Player) CurSong() structs.Song {
 
 // NextSong 下一曲
 func (p *Player) NextSong(manual bool) {
+	if manual {
+		p.intelGen.Add(1)
+	}
 	index := p.CurSongIndex()
 	playlistLen := len(p.Playlist())
 
@@ -438,6 +441,9 @@ func (p *Player) NextSong(manual bool) {
 
 // PreviousSong 上一曲
 func (p *Player) PreviousSong(manual bool) {
+	if manual {
+		p.intelGen.Add(1)
+	}
 	index := p.CurSongIndex()
 	playlistLen := len(p.Playlist())
 	if playlistLen == 0 || index >= playlistLen-1 {
@@ -530,7 +536,8 @@ func (p *Player) activateIntelligentFromCurrent(prevMode types.Mode) bool {
 		return false
 	}
 
-	seedSong := p.CurSong()
+	currentSong, _ := p.playlistManager.GetCurrentSong()
+	seedSong := currentSong
 	var playlistID int64
 	if p.netease != nil && p.netease.App != nil {
 		if main := p.netease.MustMain(); main != nil {
@@ -567,7 +574,8 @@ func (p *Player) activateIntelligentFromCurrent(prevMode types.Mode) bool {
 			playlistID = p.resolveSeedPlaylistID()
 		}
 		songs, err := p.fetchIntelligentSongs(seedSong.Id, playlistID)
-		if gen != p.intelGen.Load() || p.Mode() != types.PmIntelligent {
+		current, _ := p.playlistManager.GetCurrentSong()
+		if gen != p.intelGen.Load() || current.Id != currentSong.Id || p.Mode() != types.PmIntelligent {
 			return
 		}
 		if err != nil || len(songs) == 0 {
@@ -584,12 +592,13 @@ func (p *Player) activateIntelligentFromCurrent(prevMode types.Mode) bool {
 		}
 
 		queue := append([]structs.Song{seedSong}, filterUniqueSongs(songs, []structs.Song{seedSong})...)
-		curPlaying := p.CurSong()
 		state := p.State()
-		_ = p.playlistManager.Initialize(0, queue)
+		if gen != p.intelGen.Load() || !p.playlistManager.InitializeIfCurrent(types.PmIntelligent, currentSong.Id, 0, queue) {
+			return
+		}
 		p.playlistUpdateAt = time.Now()
 		p.playingPlaylistID = playlistID
-		if (state != types.Playing && state != types.Paused) || curPlaying.Id != seedSong.Id {
+		if state != types.Playing && state != types.Paused && gen == p.intelGen.Load() {
 			p.PlaySong(seedSong, DurationNext)
 		}
 		if p.netease != nil && p.netease.App != nil {

@@ -468,7 +468,7 @@ func (h *EventHandler) MouseMsgHandle(msg tea.MouseMsg, a *model.App) (stopPropa
 func (h *EventHandler) handlePlayerBarClick(msg tea.MouseMsg, a *model.App, main *model.Main) (bool, model.Page, tea.Cmd) {
 	contentStartRow := main.EffectiveWindowHeight(a) - PlayModeRowOffset
 	localRow := msg.Mouse().Y - contentStartRow
-	if localRow < 0 || localRow >= SongInfoLines {
+	if localRow < 0 || localRow >= SongInfoContentLines {
 		return false, nil, nil
 	}
 	if h.netease.songInfoRenderer == nil {
@@ -510,8 +510,7 @@ func (h *EventHandler) handlePlayerBarClick(msg tea.MouseMsg, a *model.App, main
 		if curSong.Id == 0 {
 			return false, nil, nil
 		}
-		isLiked := likelist.IsLikeSong(curSong.Id)
-		newPage := likeSong(h.netease, !isLiked, false)
+		newPage := likeSong(h.netease, !likelist.IsLikeSong(curSong.Id), false)
 		return true, newPage, a.Tick(time.Nanosecond)
 	case PlaybarElementSongName:
 		if player.CurSong().Id == 0 {
@@ -538,11 +537,10 @@ func (h *EventHandler) handlePlaybarMotion(msg tea.MouseMsg, a *model.App, main 
 	newHover := PlaybarElementNone
 	needsPointer := false
 
-	progressBarWidth := a.WindowWidth()
-	if mouse.Y == progressBarRow && mouse.X >= 0 && mouse.X < progressBarWidth {
+	if mouse.Y == progressBarRow && mouse.X >= 0 && mouse.X < a.WindowWidth() {
 		newHover = PlaybarElementProgressBar
 		needsPointer = true
-	} else if localRow := mouse.Y - contentStartRow; localRow >= 0 && localRow < SongInfoLines && h.netease.songInfoRenderer != nil {
+	} else if localRow := mouse.Y - contentStartRow; localRow >= 0 && localRow < SongInfoContentLines && h.netease.songInfoRenderer != nil {
 		if elem := h.netease.songInfoRenderer.HitTest(localRow, mouse.X); elem != PlaybarElementNone {
 			newHover = elem
 			needsPointer = true
@@ -572,13 +570,13 @@ func (h *EventHandler) handleProgressBarSeek(msg tea.MouseMsg, a *model.App, mai
 	player := h.netease.player
 	x, y := msg.Mouse().X, msg.Mouse().Y
 	progressBarRow := main.EffectiveWindowHeight(a) - ProgressBarRowOffset
-	progressBarWidth := a.WindowWidth()
-	if y == progressBarRow && x >= 0 && x < progressBarWidth && progressBarWidth > 0 {
+	width := a.WindowWidth()
+	if y == progressBarRow && x >= 0 && x < width {
 		allDuration := int(player.CurMusic().Duration.Seconds())
 		if allDuration == 0 {
 			return true, nil, nil
 		}
-		duration := float64(x) * player.CurMusic().Duration.Seconds() / float64(progressBarWidth)
+		duration := float64(x) * player.CurMusic().Duration.Seconds() / float64(width)
 		player.Seek(time.Second * time.Duration(duration))
 		if player.State() != types.Playing {
 			player.Resume()

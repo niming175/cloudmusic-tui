@@ -227,6 +227,9 @@ func (r *SpectrumRenderer) layout(windowHeight, menuBottomRow int) spectrumLayou
 
 	var barLines int
 	space := windowHeight - FixedTopBottomRows - menuBottomRow
+	if space < MinSpaceHeight {
+		return spectrumLayout{}
+	}
 
 	neededLyricLines := effectiveLyricLines(space)
 	barLines = max(0, space-neededLyricLines-SpectrumReservedLines)

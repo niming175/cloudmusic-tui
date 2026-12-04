@@ -167,10 +167,14 @@ type Player interface {
 
 支持 40+ 键盘操作、鼠标事件（单击/双击/滚轮/右键）、可配置快捷键。
 
+播放控制区底部预留一个终端行，用 `▀` 将上半格涂成播放栏底色，下半格显示应用或终端背景。全宽进度条使用 `🮂`，顶部四分之一格显示进度，其余部分延续播放栏底色。
+
+播放栏歌曲信息左右各留 2 个终端列，进度条与跳转区域占满终端宽度。播放栏歌曲信息与进度条使用同一背景色，取应用背景色各 RGB 通道的 90%，应用背景透明时使用独立的明暗主题底色。收藏和评论在歌名与歌手信息块右侧左对齐，间隔 2 个终端列。VIP 歌曲根据 `fee` 字段在歌名后显示红色 `[vip]`。收藏和评论使用两行 Braille 点阵，窄窗口使用单行图标。爱心依据用户提供的 Pixelarticons 实心预览绘制，评论图标改编自 [Pixelarticons Message](https://pixelarticons.com/icon/message/)（Gerrit Halfmann，MIT）。点击爱心可将歌曲加入或移出「我喜欢的音乐」，评论数复用播放页的评论请求。通过歌曲红心接口异步获取人数。红心数和评论数分别嵌入各自点阵图标的右上角。评论数不可用时显示 `—`。
+
 ### 其他模块
 
 - **歌词**：LRC/YRC 格式，支持 smooth/wave/glow 渲染模式；未匹配的云盘歌曲（含旧播放快照）优先通过云盘歌词接口获取内嵌歌词，失败时回退普通歌曲歌词接口；`internal/ui/tmux_lyrics.go` 支持通过 `[main.lyric.tmuxLyrics]`（`enable`/`position`/`maxWidth`/`hideOnPause`，默认关闭）在不修改 `~/.tmux.conf` 的前提下，按所属 tmux session 动态拼接运行期 `status-right`/`status-left`（不加音符前缀，使用当前主题主色 `#[fg=#RRGGBB]...#[fg=default]`、对 `#` 转义、按行防抖、即时 `refresh-client -S`）并在暂停或 `CloseHook` 退出时自动还原原状态栏。
-- **播放列表**：列表循环/顺序/单曲循环/随机/无限随机/智能心动模式（按固定顺序循环切换，点击底部 `[播放模式]` 标签或按 `p` 均可直接切入心动模式并自动以当前曲目及来源歌单/我喜欢的音乐歌单续拉推荐，取消 `P` 键默认快捷键；`SongInfoRenderer.ModeBounds()` 记录真实渲染区间兼容居中/左对齐点击）
+- **播放列表**：列表循环/顺序/单曲循环/随机/无限随机/智能心动模式（按固定顺序循环切换，点击底部 `[播放模式]` 标签或按 `p` 均可直接切入心动模式并自动以当前曲目及来源歌单/我喜欢的音乐歌单续拉推荐，手动切歌会使待处理的初始推荐失效，取消 `P` 键默认快捷键；`SongInfoRenderer.ModeBounds()` 记录真实渲染区间兼容居中/左对齐点击）
 - **歌单详情**：`FetchSongsOfPlaylist` 走 eapi `/api/v6/playlist/detail`。接口带回曲目时直接使用；只返回歌曲 ID 时按 ID 分批补全。响应缺少业务码或 `playlist` 对象时视为失败，歌单菜单提示「加载歌单失败」且不进入空白页。
 - **远程控制**：MPRIS(linux)、Now Playing(macOS)、System Media(Windows)。macOS 侧 `internal/macdriver/mediaplayer` 与 `internal/macdriver/cocoa/unnotifications.go` 的框架加载（Dlopen）失败不 panic 静默降级：MediaPlayer.framework 需 macOS 10.12.2+、UserNotifications.framework 需 10.14+，旧系统上 class 查找得 nil、objc 消息发送安全返回 0，对应功能（Now Playing 远程控制/系统通知）自动禁用而不影响主应用启动
 - **状态栏组件**：`model.DefaultStatusBar.Components` 可注入任意 `StatusBarComponent` 到居中区域；展示项只实现 `View`，可点击项额外实现 `InteractiveStatusBarComponent`，以自身局部坐标处理命中和事件。状态栏负责布局、边界与指针，不持有业务回调。播放队列适配器的 `musicfox` 前缀自行打开 `https://github.com/go-musicfox/go-musicfox`，队列位置与音质文本不触发。

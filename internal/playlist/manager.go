@@ -88,7 +88,21 @@ func (pm *playlistManager) SupportedPlayModes() []types.Mode {
 func (pm *playlistManager) Initialize(index int, playlist []structs.Song) error {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+	return pm.initializeLocked(index, playlist)
+}
 
+func (pm *playlistManager) InitializeIfCurrent(mode types.Mode, songID int64, index int, songs []structs.Song) bool {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+
+	if pm.playMode == nil || pm.playMode.GetMode() != mode {
+		return false
+	}
+	current, _ := pm.currentSongLocked()
+	return current.Id == songID && pm.initializeLocked(index, songs) == nil
+}
+
+func (pm *playlistManager) initializeLocked(index int, playlist []structs.Song) error {
 	if len(playlist) == 0 {
 		pm.playlist = make([]structs.Song, 0)
 		pm.currentIndex = -1
@@ -140,7 +154,10 @@ func (pm *playlistManager) GetCurrentIndex() int {
 func (pm *playlistManager) GetCurrentSong() (structs.Song, error) {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
+	return pm.currentSongLocked()
+}
 
+func (pm *playlistManager) currentSongLocked() (structs.Song, error) {
 	if len(pm.playlist) == 0 {
 		return structs.Song{}, newPlaylistError("get current song", ErrEmptyPlaylist)
 	}

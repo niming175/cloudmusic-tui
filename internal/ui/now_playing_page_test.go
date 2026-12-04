@@ -434,6 +434,7 @@ func TestNewCommentsFromJson(t *testing.T) {
 	hotJSON := []byte(`{
 		"code": 200,
 		"more": true,
+		"total": 123,
 		"hotComments": [
 			{"commentId": 101, "content": "经典老歌\n真好听", "time": 1700000000000, "timeStr": "2023-11-14", "likedCount": 12345, "user": {"userId": 7, "nickname": "音乐旅人", "avatarUrl": "https://example.com/a.jpg"}}
 		],
@@ -445,6 +446,10 @@ func TestNewCommentsFromJson(t *testing.T) {
 	page, err := structs.NewCommentPageFromJson(hotJSON, true)
 	if err != nil || !page.HasMore || len(page.Comments) != 2 || page.Comments[0].CommentId != 101 || page.Comments[1].CommentId != 202 {
 		t.Fatalf("unexpected hotComments+comments page parse: err=%v, page=%+v", err, page)
+	}
+
+	if page.Total == nil || *page.Total != 123 {
+		t.Fatalf("unexpected comment total: %v", page.Total)
 	}
 
 	regularOnlyJSON := []byte(`{

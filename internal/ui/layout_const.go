@@ -23,10 +23,14 @@ const (
 const (
 	// ---- Vertical layout (rows) / 垂直布局（行） ----
 
-	// SongInfoLines is the number of rows consumed by SongInfoRenderer:
-	// 2 content rows forming the three-column playbar footer below the progress bar.
-	// 歌曲信息渲染器占用的行数：进度条下方的 2 行三栏页脚内容区。
-	SongInfoLines = 2
+	// SongInfoContentLines counts the two rows with song information and controls.
+	SongInfoContentLines = 2
+
+	// PlaybarBottomPadding is the number of blank rows below the playbar content.
+	PlaybarBottomPadding = 1
+
+	// SongInfoLines includes both the content and the bottom padding.
+	SongInfoLines = SongInfoContentLines + PlaybarBottomPadding
 
 	// ProgressBarLines is the number of rows consumed by ProgressRenderer.
 	// 进度条渲染器占用的行数。
@@ -37,18 +41,12 @@ const (
 	// 进度条行（位于页脚顶部）距窗口底部的行偏移量。
 	ProgressBarRowOffset = SongInfoLines + ProgressBarLines
 
-	// FixedTopBottomRows is the total number of fixed rows at the bottom of
-	// the terminal after the menu area: SongInfo (2) + Progress (1) + bottom
-	// margin (2).  Used to calculate available space for lyrics/cover/spectrum.
-	// 终端底部固定区域总行数：进度条(1) + 页脚内容(2) + 底部边距(2)。
-	// 用于计算歌词/封面/频谱的可用空间。
+	// FixedTopBottomRows reserves the playbar and two layout rows when
+	// calculating available space for lyrics, cover art, and spectrum.
 	FixedTopBottomRows = SongInfoLines + ProgressBarLines + 2
 
-	// EndRowMargin is the number of rows reserved from the terminal bottom.
-	// Must accommodate the bottom footer (ProgressBar 1 row + SongInfo 2 rows)
-	// plus the separator before body content / optional StatusBar row.
-	// 从终端底部预留的行数，容纳页脚（进度条 1 行 + 内容区 2 行）及顶部/状态栏间隔。
-	EndRowMargin = 4
+	// EndRowMargin reserves the playbar plus one layout row below the lyrics.
+	EndRowMargin = ProgressBarRowOffset + 1
 
 	// MinSpaceHeight is the minimum height of available space for lyrics/cover
 	// to be displayed at all.
@@ -183,9 +181,7 @@ const (
 	// 当菜单起始列空间充足时，额外添加到前缀的字符宽度（用于显示模式和音量）。
 	SongInfoPrefixExtraWidth = 12
 
-	// SongInfoHorizontalPadding is the total horizontal padding (2 on each
-	// side) used in centered-mode song info width calculations.
-	// 居中模式下歌曲信息宽度计算的总水平内边距（每边 2 列）。
+	// SongInfoHorizontalPadding is the total horizontal padding for song information.
 	SongInfoHorizontalPadding = 4
 
 	// ---- Menu/event handler layout constants / 菜单和事件处理布局常量 ----

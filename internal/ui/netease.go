@@ -107,6 +107,7 @@ func NewNetease(app *model.App) *Netease {
 
 	n.lyricRenderer = NewLyricRenderer(n, n.lyricService, showLyric)
 	n.songInfoRenderer = NewSongInfoRenderer(n, n.player)
+	n.songInfoRenderer.fetchFavoriteCount = fetchSongFavoriteCount
 	n.progressRenderer = NewProgressRenderer(n, n.player)
 	n.coverRenderer = NewCoverRenderer(n, n.player)
 	n.spectrumRenderer = NewSpectrumRenderer(n.player)
