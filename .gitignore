@@ -1,0 +1,22 @@
+.idea/
+.Ds_Store
+.DS_Store
+bin/
+dist/
+.release-env
+go.work
+go.work.sum
+.devenv/
+.envrc
+result/
+coverage.txt
+musicfox
+__debug*
+.slim/
+.planning/
+.rules/
+
+# Agent pipeline: per-run QA state (generated, not source)
+.ai/qa/artifacts_*/
+.ai/qa/test-env.json
+.ai/qa/test-env.env
