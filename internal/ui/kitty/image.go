@@ -603,6 +603,11 @@ func bilinearInterp(c00, c10, c01, c11 uint32, xWeight, yWeight float64) uint32 
 	return uint32(top*(1-yWeight) + bottom*yWeight)
 }
 
+// CropCoverCircle masks the corners of an already square cover.
+func CropCoverCircle(src image.Image) image.Image {
+	return applyRoundedCorners(src, 0.5)
+}
+
 // applyRoundedCorners applies rounded corners to an image.
 // radiusPercent is the corner radius as a percentage of the image size (0.0-0.5).
 // applyRoundedCorners applies rounded corners to an image with anti-aliasing.

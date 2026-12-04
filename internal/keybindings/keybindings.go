@@ -119,6 +119,7 @@ const (
 
 	OpSwitchTheme
 	OpToggleNowPlaying
+	OpOpenSearch
 )
 
 var opNameToOperateMap = make(map[string]OperateType)
@@ -200,6 +201,7 @@ var keyBindingsRegistry = map[OperateType]OperationInfo{
 
 	OpSwitchTheme:      {name: "switchTheme", desc: "切换主题样式"},
 	OpToggleNowPlaying: {name: "toggleNowPlaying", desc: "切换纯净播放页/歌单"},
+	OpOpenSearch:       {name: "openSearch", desc: "打开单曲搜索页"},
 }
 
 // 默认操作 -> 快捷键数组映射
@@ -213,7 +215,8 @@ var defaultBaseOperateToKeys = map[OperateType][]string{
 	OpMoveToBottom: {"G"},
 	OpEnter:        {"n", "N", "enter"},
 	OpGoBack:       {"b", "B", "esc"},
-	OpSearch:       {"/", "／", "、"},
+	OpSearch:       {"／", "、"},
+	OpOpenSearch:   {"ctrl+f", "/"},
 	OpQuit:         {"q", "Q"},
 }
 

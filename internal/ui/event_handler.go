@@ -294,6 +294,11 @@ func (h *EventHandler) handle(op keybindings.OperateType) (bool, model.Page, tea
 		}
 	case keybindings.OpToggleNowPlaying:
 		return true, h.netease.ToggleNowPlayingPage(), app.RerenderCmd(true)
+	case keybindings.OpOpenSearch:
+		h.netease.search.Reset()
+		page, cmd := h.netease.ToSearchPage(StSingleSong)
+		h.netease.search.fromShortcut = true
+		return true, page, cmd
 	default:
 		return false, nil, nil
 	}
@@ -512,6 +517,11 @@ func (h *EventHandler) handlePlayerBarClick(msg tea.MouseMsg, a *model.App, main
 		}
 		newPage := likeSong(h.netease, !likelist.IsLikeSong(curSong.Id), false)
 		return true, newPage, a.Tick(time.Nanosecond)
+	case PlaybarElementCover:
+		if h.netease.nowPlayingPage != nil && a.CurPage() == main {
+			return true, h.netease.nowPlayingPage, h.netease.nowPlayingPage.Init(a)
+		}
+		return false, nil, nil
 	case PlaybarElementSongName:
 		if player.CurSong().Id == 0 {
 			return false, nil, nil

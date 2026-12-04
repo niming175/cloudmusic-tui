@@ -1,26 +1,30 @@
-# go-musicfox
+# Cloud Music TUI
 
-go-musicfox 是用 Go 写的又一款网易云音乐命令行客户端，支持各种音质级别、UnblockNeteaseMusic、Last.fm、MPRIS 和 macOS 交互响应（睡眠暂停、蓝牙耳机连接断开响应和菜单栏控制等）等功能特性，以及 DLNA 投送。
+Cloud Music TUI 是基于 [go-musicfox](https://github.com/go-musicfox/go-musicfox) 二次创作的网易云音乐终端播放器，用 Go 编写。这个版本重点改造了纯净播放页和播放控制区，把专辑封面、逐字歌词、歌曲评论和可点击的播放按钮放在终端里。
 
-[官网](https://musicfox.anhoder.com) | [Icon](https://github.com/go-musicfox/go-musicfox-icon)
-
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/go-musicfox/go-musicfox) ![GitHub repo size](https://img.shields.io/github/repo-size/go-musicfox/go-musicfox) ![GitHub](https://img.shields.io/github/license/go-musicfox/go-musicfox) ![Last Tag](https://badgen.net/github/tag/go-musicfox/go-musicfox) ![GitHub last commit](https://badgen.net/github/last-commit/go-musicfox/go-musicfox) ![GitHub All Releases](https://img.shields.io/github/downloads/go-musicfox/go-musicfox/total)
-
-![GitHub stars](https://img.shields.io/github/stars/go-musicfox/go-musicfox?style=social) ![GitHub forks](https://img.shields.io/github/forks/go-musicfox/go-musicfox?style=social)
+[从源码编译](#从源码编译) · [运行](#使用) · [调试](#调试) · [上游项目](https://github.com/go-musicfox/go-musicfox)
 
 <p><img src="previews/logo.png" alt="logo" width="256"/></p>
 
 *([The icon](https://github.com/go-musicfox/go-musicfox-icon) is based on [kitty-icon](https://github.com/DinkDonk/kitty-icon))*
 
 ------------------------------
-## 预览
+## 推荐终端
+
+**优先使用 Kitty。macOS 也可以使用 iTerm2。** 播放器会探测终端的图形能力，原生图形协议能保留更多封面细节。首次排查封面显示时，建议先直接在终端里运行，再试 tmux。 [Kitty](https://sw.kovidgoyal.net/kitty/) · [iTerm2](https://iterm2.com/)
+
+## 上游界面预览
+
+以下视频来自 go-musicfox，可作为基础功能参考。
 
 <video src="https://github.com/user-attachments/assets/3a4d1011-14f2-43bb-b70a-1392b7f8ec04"></video>
 
 <video src="https://github.com/user-attachments/assets/4f771321-0529-45a9-89ce-6a96e7d8164f"></video>
 
 
-## 安装
+## 上游发行渠道
+
+以下安装方式和下载链接对应 go-musicfox 上游版本。要运行 Cloud Music TUI，请按[从源码编译](#从源码编译)操作。
 
 <details>
 <summary>
@@ -273,60 +277,31 @@ scoop install go-musicfox
 
 </details>
 
-<details>
-<summary>
+## 从源码编译
 
-### 手动编译
-</summary>
+需要 [Go 1.26 或更新版本](https://go.dev/dl/)、Git、Make 和支持 CGO 的 C 编译器。仓库已包含 `vendor/` 依赖。
 
-注：需要 Go v1.22 及以上版本
-
-前往 [下载 Go ](https://go.dev/dl/)页面选择适合你的 Go 安装包体。
-
-#### 在 Linux 上编译
-
-Linux 需要 `libFLAC-dev` 开发套件
-
-请根据你的发行版，选择适合你的安装命令：
-
-* APT (Debian, Ubuntu)
+- macOS 可用 Xcode Command Line Tools 提供编译器。
+- Linux 需要 FLAC、ALSA 开发包和 `pkg-config`。例如 Debian / Ubuntu 可运行 `sudo apt install build-essential pkg-config libflac-dev libasound2-dev`。
+- Windows 请准备可供 Go CGO 使用的 C 工具链，例如 MinGW-w64。
 
 ```sh
-$ sudo apt install software-properties-common build-essential
-$ sudo add-apt-repository ppa:longsleep/golang-backports //ubuntu默认go语言版本为1.18，需要更新到1.21
-$ sudo apt install libflac-dev libasound2-dev golang-go
+git clone https://github.com/niming175/cloudmusic-tui.git
+cd cloudmusic-tui
+make build
 ```
 
-* pacman (Arch)
-
-```sh
-$ sudo pacman -S flac
-```
-
-* DNF (Fedora)
-
-```sh
-$ sudo dnf install flac-devel
-```
-
-其他发行版请根据相应文档寻找 `libflac-dev` 开发套件安装说明。
-
-#### 开始编译
-
-```sh
-$ git clone https://github.com/go-musicfox/go-musicfox
-$ go mod download
-$ make # 编译到 bin 目录下
-$ make install # 安装到 $GOPATH/bin下
-```
-
-</details>
+编译产物为 `bin/musicfox`，Windows 下为 `bin/musicfox.exe`。
 
 ## 使用
 
+在仓库根目录启动：
+
 ```sh
-$ musicfox
+./bin/musicfox
 ```
+
+Windows PowerShell 下运行 `.\bin\musicfox.exe`。进入播放器后，按 `/` 或 `Ctrl+F` 打开单曲搜索，按 `i` 在菜单和纯净播放页之间切换。
 
 <details>
 <summary>
@@ -336,12 +311,7 @@ $ musicfox
 
 - **请务必使用等宽字体，或将配置项 `doubleColumn` 设为 `false`，否则双列显示排版可能会混乱**
 - **如果在使用时出现莫名奇妙的光标移动、切歌或暂停等现象，请将配置项 `enableMouseEvent` 设置为 `false`**
-- **本应用不对 macOS 原生终端和 Windows 的命令提示符（CMD）做兼容处理（[#99](https://github.com/go-musicfox/go-musicfox/issues/99)）**
-  > macOS 用户推荐使用 [iTerm2](https://iterm2.com/) 或 [Kitty](https://sw.kovidgoyal.net/kitty/)
-  >
-  > Linux 用户推荐使用 [Kitty](https://sw.kovidgoyal.net/kitty/)
-  >
-  > Windows 用户推荐使用 [Windows Terminal](https://apps.microsoft.com/store/detail/windows-terminal/9N0DX20HK701)，使用体验更佳
+- Windows 推荐使用 [Windows Terminal](https://apps.microsoft.com/store/detail/windows-terminal/9N0DX20HK701)。封面效果取决于终端支持的图形协议。
 - 如果在执行文件时遇到以下错误，说明你的操作系统内不包含 `libFLAC.so.8`：
   ```
   ./musicfox: error while loading shared libraries: libFLAC.so.8: cannot open shared object file: No such file or directory
@@ -351,7 +321,7 @@ $ musicfox
   遇到这种问题，你可以：
   * 找到已安装的新版 `libFLAC.so`，将其软链为`libFLAC.so.8`: `ln -s /xxx/libFLAC.so /xxx/libFLAC.so.8` （**推荐**）
   * 自行安装 `libflac8` （不推荐）
-  * 参照[手动编译](#手动编译)一节自行编译。
+  * 参照[从源码编译](#从源码编译)一节自行编译。
 
   > 这里之所以使用 FLAC8，主要是为了兼容大部分系统，因为FLAC是向前兼容的（也就是说 `≥ 8` 的FLAC都可以使用）
 - wsl 环境下使用 beep 须安装 `libasound2-plugins`，见 [issues](https://github.com/microsoft/wslg/issues/864)
@@ -359,6 +329,22 @@ $ musicfox
 - 配置文件格式：使用 [TOML](https://toml.io/) 格式
 
 </details>
+
+### 调试
+
+用 Debug 日志启动，再复现问题：
+
+```sh
+./bin/musicfox --debug
+```
+
+运行 `./bin/musicfox config`，查看实际加载的配置文件和 `Log Dir`。日志文件是该目录下的 `musicfox.log`。也可以在 `config.toml` 的 `[main]` 下把 `debug` 设置为 `true`，然后重新启动。
+
+修改播放栏、歌词或封面后，可以单独运行 UI 和图形渲染测试：
+
+```sh
+go test ./internal/ui ./internal/ui/kitty -count=1
+```
 <details>
 <summary>
 
@@ -564,7 +550,8 @@ musicfox upgrade-config
 | `moveToBottom`    | 下移到底部      | `G`                                           |
 | `enter`           | 进入            | `n`, `N`, `Enter`                             |
 | `goBack`          | 返回上一级      | `b`, `B`, `Esc`                               |
-| `search`          | 搜索当前列表    | `/`, `／`, `、`                             |
+| `search`          | 搜索当前列表    | `／`, `、`                                  |
+| `openSearch`      | 打开单曲搜索页  | `Ctrl+F`, `/`                               |
 | `quit`            | 退出            | `q`, `Q`                                      |
 
 ##### 可自定义操作
@@ -783,6 +770,8 @@ See [CHANGELOG.md](./CHANGELOG.md)
 * [NeteaseCloudMusicApiWithGo](https://github.com/sirodeneko/NeteaseCloudMusicApiWithGo)
 * [gcli](https://github.com/gookit/gcli)
 * ...
+
+上游项目 Star 趋势：
 
 <a href="https://www.star-history.com/?type=date&repos=go-musicfox%2Fgo-musicfox">
  <picture>

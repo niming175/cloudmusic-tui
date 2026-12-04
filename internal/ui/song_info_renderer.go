@@ -30,6 +30,17 @@ const (
 	commentIconBottom  = "⠀⠗⠒⠊ "
 )
 
+const (
+	prevIconTop     = "⢸⢀⡤⣲"
+	prevIconBottom  = "⠸⠀⠙⠻"
+	playIconTop     = "⠀⣖⢤⡀"
+	playIconBottom  = "⠀⠟⠋⠀"
+	pauseIconTop    = "⠀⣶⢰⡆"
+	pauseIconBottom = "⠀⠿⠸⠇"
+	nextIconTop     = "⣖⢤⡀⡇"
+	nextIconBottom  = "⠟⠋⠀⠇"
+)
+
 type footerHitBox struct {
 	row      int
 	startCol int
@@ -51,24 +62,24 @@ type SongInfoRenderer struct {
 	favoriteRequest    *int64
 	favoriteTotal      *int64
 
-	cachedView        string
-	cachedLines       int
-	cachedSongId      int64
-	cachedPassedSec   int
-	cachedDurationSec int
-	cachedState       types.State
-	cachedVolume      int
-	cachedMuted       bool
-	cachedMode        types.Mode
-	cachedQuality     service.SongQualityLevel
-	cachedLike        bool
-	cachedVIP         bool
-	cachedFavorites   *int64
-	cachedComments    *int64
-	cachedWidth       int
-	cachedHover       PlaybarElement
-	cachedStyleGen    uint64
-	hitBoxes          []footerHitBox
+	cachedView      string
+	cachedCoverRows [SongInfoContentLines]string
+	cachedCoverCols int
+	cachedLines     int
+	cachedSongId    int64
+	cachedState     types.State
+	cachedVolume    int
+	cachedMuted     bool
+	cachedMode      types.Mode
+	cachedQuality   service.SongQualityLevel
+	cachedLike      bool
+	cachedVIP       bool
+	cachedFavorites *int64
+	cachedComments  *int64
+	cachedWidth     int
+	cachedHover     PlaybarElement
+	cachedStyleGen  uint64
+	hitBoxes        []footerHitBox
 }
 
 // NewSongInfoRenderer creates a new song info renderer component.
@@ -174,7 +185,11 @@ func playbarBackground() color.Color {
 }
 
 // View renders the song information component.
-func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, lines int) {
+func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (string, int) {
+	return r.view(true)
+}
+
+func (r *SongInfoRenderer) view(showCover bool) (view string, lines int) {
 	type Segment struct {
 		text      string
 		color     color.Color
@@ -188,8 +203,6 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		state          = r.state.State()
 		volume         = r.state.Volume()
 		mode           = r.state.Mode()
-		passedSec      = int(r.state.PassedTime().Seconds())
-		durationSec    = int(song.Duration.Seconds())
 		width          = r.netease.WindowWidth()
 		hoveredElement = r.netease.playbarHoveredElement
 		quality        = service.Standard
@@ -219,17 +232,6 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 
 	if !hasOnlineSong {
 		r.favoriteCountForSong(0)
-	}
-
-	// Output caching: skip full rebuild when nothing changed.
-	styleGen := style.StyleGeneration()
-	if song.Id == r.cachedSongId && passedSec == r.cachedPassedSec && durationSec == r.cachedDurationSec &&
-		state == r.cachedState && volume == r.cachedVolume && muted == r.cachedMuted &&
-		mode == r.cachedMode && quality == r.cachedQuality && isLike == r.cachedLike &&
-		song.VIP == r.cachedVIP && favoriteTotal == r.cachedFavorites && commentTotal == r.cachedComments &&
-		width == r.cachedWidth && hoveredElement == r.cachedHover &&
-		styleGen == r.cachedStyleGen && r.cachedView != "" {
-		return r.cachedView, r.cachedLines
 	}
 
 	var (
@@ -299,9 +301,59 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 
 	start := min(SongInfoHorizontalPadding/2, width/2)
 	contentWidth := width - 2*start
-	leftMax := contentWidth / 2
 	centerMax := contentWidth / 3
-	rightMax := contentWidth - leftMax - centerMax
+	gap := "  "
+	if centerMax < 28 {
+		gap = " "
+	}
+	nextGap := gap + " "
+	compactState := "▶"
+	if state == types.Playing {
+		compactState = "❚❚"
+	}
+	controlWidth := runewidth.StringWidth(prevIconTop + gap + playIconTop + nextGap + nextIconTop)
+	useDotControls := controlWidth <= centerMax
+	if !useDotControls {
+		controlWidth = min(centerMax, runewidth.StringWidth("|◀"+gap+compactState+nextGap+"▶|"))
+	}
+
+	// Center the transport buttons independently of the playback mode label.
+	controlsStart := (contentWidth - controlWidth) / 2
+	modeText := fmt.Sprintf("[%s]", mode.Name())
+	modeWidth := runewidth.StringWidth(modeText) + len(gap)
+	showMode := controlsStart-modeWidth >= min(20, centerMax)
+	leftMax := controlsStart
+	if showMode {
+		leftMax -= modeWidth
+	}
+	centerWidth := controlsStart + controlWidth - leftMax
+	rightMax := contentWidth - leftMax - centerWidth
+	var coverRows [SongInfoContentLines]string
+	coverCols, coverSpace := 0, 0
+	if cr := r.netease.coverRenderer; showCover && cr != nil && configs.AppConfig != nil &&
+		configs.AppConfig.Main.Lyric.Cover.Show && (song.Id != 0 || song.Name != "") {
+		cellW, cellH := cr.cellPixelSize()
+		cols := max(1, (SongInfoContentLines*cellH+cellW/2)/cellW)
+		if leftMax >= cols+1+16 {
+			coverCols, coverSpace = cols, cols+1
+			if rows, ok := cr.preparePlaybarCover(song, cols, barBg); ok {
+				copy(coverRows[:], rows)
+			}
+		}
+	}
+
+	// Output caching: skip full rebuild when nothing changed.
+	styleGen := style.StyleGeneration()
+	if song.Id == r.cachedSongId &&
+		state == r.cachedState && volume == r.cachedVolume && muted == r.cachedMuted &&
+		mode == r.cachedMode && quality == r.cachedQuality && isLike == r.cachedLike &&
+		song.VIP == r.cachedVIP && favoriteTotal == r.cachedFavorites && commentTotal == r.cachedComments &&
+		width == r.cachedWidth && hoveredElement == r.cachedHover &&
+		styleGen == r.cachedStyleGen && coverCols == r.cachedCoverCols &&
+		coverRows == r.cachedCoverRows && r.cachedView != "" {
+		return r.cachedView, r.cachedLines
+	}
+
 	padding := fillSpaces(start)
 
 	hasSong := song.Id > 0 || r.state.CurSongIndex() < len(r.state.Playlist())
@@ -314,8 +366,8 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		minTitle = len(vip) + 2
 	}
 	var leftRow0, actionRow0, actionRow1 []Segment
-	titleMax := leftMax
-	if hasOnlineSong && leftMax >= minTitle+actionGap+4 {
+	titleMax := leftMax - coverSpace
+	if hasOnlineSong && titleMax >= minTitle+actionGap+4 {
 		heartColor := heartUnlikedColor
 		heartHover := hoveredElement == PlaybarElementHeart
 		if isLike {
@@ -342,7 +394,7 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		comment.text += strings.Repeat(" ", max(0, runewidth.StringWidth(commentIconBottom)-runewidth.StringWidth(comment.text)))
 		actionRow0 = []Segment{heart, separator, comment}
 
-		if segmentsWidth(actionRow0)+actionGap+minTitle <= leftMax {
+		if segmentsWidth(actionRow0)+actionGap+minTitle <= titleMax {
 			heart.text = favoriteIconBottom
 			actionRow1 = []Segment{
 				heart,
@@ -355,7 +407,7 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 				actionRow0[0].text += " " + favoriteCount
 			}
 			actionRow0[2].text = "💬 " + commentCount
-			if segmentsWidth(actionRow0)+actionGap+max(minTitle, min(leftMax/2, 8)) > leftMax {
+			if segmentsWidth(actionRow0)+actionGap+max(minTitle, min(titleMax/2, 8)) > titleMax {
 				actionRow0[0].text = "♥"
 				actionRow0[2].text = "💬"
 			}
@@ -379,7 +431,6 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		}
 	}
 
-	modeText := fmt.Sprintf("[%s]", mode.Name())
 	modeFg := modeColor
 	if hoveredElement == PlaybarElementMode {
 		modeFg = primaryColor
@@ -388,10 +439,10 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 	if hoveredElement == PlaybarElementPrev {
 		prevFg = primaryColor
 	}
-	stateText := "▶"
+	stateTop, stateBottom := playIconTop, playIconBottom
 	stateFg := pausedColor
 	if state == types.Playing {
-		stateText = "❚❚"
+		stateTop, stateBottom = pauseIconTop, pauseIconBottom
 		stateFg = playingColor
 	}
 	if hoveredElement == PlaybarElementState {
@@ -402,30 +453,35 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		nextFg = primaryColor
 	}
 
-	gap := "  "
-	if centerMax < 22 {
-		gap = " "
+	controls := []Segment{
+		{text: prevIconTop, color: prevFg, bold: hoveredElement == PlaybarElementPrev, element: PlaybarElementPrev},
+		{text: gap, color: artistColor},
+		{text: stateTop, color: stateFg, bold: hoveredElement == PlaybarElementState, element: PlaybarElementState},
+		{text: nextGap, color: artistColor},
+		{text: nextIconTop, color: nextFg, bold: hoveredElement == PlaybarElementNext, element: PlaybarElementNext},
 	}
-	centerRow0 := []Segment{
-		{text: modeText, color: modeFg, bold: hoveredElement == PlaybarElementMode, element: PlaybarElementMode},
-		{text: gap, color: artistColor},
-		{text: "|◀", color: prevFg, bold: hoveredElement == PlaybarElementPrev, element: PlaybarElementPrev},
-		{text: gap, color: artistColor},
-		{text: stateText, color: stateFg, bold: hoveredElement == PlaybarElementState, element: PlaybarElementState},
-		{text: gap, color: artistColor},
-		{text: "▶|", color: nextFg, bold: hoveredElement == PlaybarElementNext, element: PlaybarElementNext},
+	var centerRow1 []Segment
+	if useDotControls {
+		centerRow1 = append([]Segment(nil), controls...)
+		centerRow1[0].text = prevIconBottom
+		centerRow1[2].text = stateBottom
+		centerRow1[4].text = nextIconBottom
+	} else {
+		controls[0].text = "|◀"
+		controls[2].text = compactState
+		controls[4].text = "▶|"
 	}
-	if segmentsWidth(centerRow0) > centerMax {
-		// Compact fallback on narrow terminals: drop mode badge first so playback buttons remain usable.
-		centerRow0 = []Segment{
-			{text: "|◀", color: prevFg, bold: hoveredElement == PlaybarElementPrev, element: PlaybarElementPrev},
+	centerRow0 := controls
+	if showMode {
+		centerRow0 = append([]Segment{
+			{text: modeText, color: modeFg, bold: hoveredElement == PlaybarElementMode, element: PlaybarElementMode},
 			{text: gap, color: artistColor},
-			{text: stateText, color: stateFg, bold: hoveredElement == PlaybarElementState, element: PlaybarElementState},
-			{text: gap, color: artistColor},
-			{text: "▶|", color: nextFg, bold: hoveredElement == PlaybarElementNext, element: PlaybarElementNext},
+		}, controls...)
+		if len(centerRow1) > 0 {
+			centerRow1 = append([]Segment{{text: strings.Repeat(" ", modeWidth)}}, centerRow1...)
 		}
 	}
-	centerRow0 = fitSegments(centerRow0, centerMax)
+	centerRow0 = fitSegments(centerRow0, centerWidth)
 
 	qualityText := fmt.Sprintf("[%s]", qualityDisplayName(quality))
 	qualityFg := modeColor
@@ -447,7 +503,7 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		{text: muteText, color: muteFg, bold: hoveredElement == PlaybarElementMute, element: PlaybarElementMute},
 	}, rightMax)
 
-	// The second row shows the artist, the bottom of each icon, and playback time.
+	// The second row shows the artist and the bottom of each icon.
 	var leftRow1 []Segment
 	if hasSong {
 		artistFg := artistColor
@@ -457,20 +513,6 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		leftRow1 = fitSegments([]Segment{
 			{text: artistsString(song), color: artistFg, bold: hoveredElement == PlaybarElementArtist, element: PlaybarElementArtist},
 		}, titleMax)
-	}
-
-	var centerRow1 []Segment
-	if durationSec > 0 {
-		displaySec := min(passedSec, durationSec)
-		var times string
-		if durationSec/60 >= ProgressLongDurationThreshold {
-			times = fmt.Sprintf("%03d:%02d/%03d:%02d", displaySec/60, displaySec%60, durationSec/60, durationSec%60)
-		} else {
-			times = fmt.Sprintf("%02d:%02d/%02d:%02d", displaySec/60, displaySec%60, durationSec/60, durationSec%60)
-		}
-		centerRow1 = fitSegments([]Segment{
-			{text: times, color: primaryColor},
-		}, centerMax)
 	}
 
 	actionStart := max(segmentsWidth(leftRow0), segmentsWidth(leftRow1)) + actionGap
@@ -495,26 +537,33 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 			}
 		}
 
-		leftW := segmentsWidth(leftSegs)
-		writeSegs(0, leftSegs)
+		if coverSpace > 0 {
+			if coverRows[rowIdx] != "" {
+				row.WriteString(coverRows[rowIdx])
+				hitBoxes = append(hitBoxes, footerHitBox{
+					row: rowIdx, startCol: start, endCol: start + coverCols, element: PlaybarElementCover,
+				})
+			} else {
+				row.WriteString(fillSpaces(coverCols))
+			}
+			row.WriteString(fillSpaces(1))
+		}
+		leftW := coverSpace + segmentsWidth(leftSegs)
+		writeSegs(coverSpace, leftSegs)
 		if len(actions) > 0 {
-			row.WriteString(fillSpaces(actionStart - leftW))
-			writeSegs(actionStart, actions)
-			leftW = actionStart + segmentsWidth(actions)
+			row.WriteString(fillSpaces(coverSpace + actionStart - leftW))
+			writeSegs(coverSpace+actionStart, actions)
+			leftW = coverSpace + actionStart + segmentsWidth(actions)
 		}
 		row.WriteString(fillSpaces(leftMax - leftW))
 
-		centerW := segmentsWidth(centerSegs)
-		cPadL := (centerMax - centerW) / 2
-		cPadR := centerMax - centerW - cPadL
-		row.WriteString(fillSpaces(cPadL))
-		writeSegs(leftMax+cPadL, centerSegs)
-		row.WriteString(fillSpaces(cPadR))
+		writeSegs(leftMax, centerSegs)
+		row.WriteString(fillSpaces(centerWidth - segmentsWidth(centerSegs)))
 
 		rightW := segmentsWidth(rightSegs)
 		rPadL := rightMax - rightW
 		row.WriteString(fillSpaces(rPadL))
-		writeSegs(leftMax+centerMax+rPadL, rightSegs)
+		writeSegs(leftMax+centerWidth+rPadL, rightSegs)
 		row.WriteString(padding)
 
 		return row.String()
@@ -532,10 +581,10 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 	}
 	bottomPadding := paddingStyle.Render(strings.Repeat("▀", width))
 	r.cachedView = row0Str + "\n" + row1Str + strings.Repeat("\n"+bottomPadding, PlaybarBottomPadding)
+	r.cachedCoverRows = coverRows
+	r.cachedCoverCols = coverCols
 	r.cachedLines = lines
 	r.cachedSongId = song.Id
-	r.cachedPassedSec = passedSec
-	r.cachedDurationSec = durationSec
 	r.cachedState = state
 	r.cachedVolume = volume
 	r.cachedMuted = muted

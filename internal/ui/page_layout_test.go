@@ -77,7 +77,7 @@ func TestStandalonePageMenuTitleMatchesMainPageRow(t *testing.T) {
 	}
 }
 
-func TestTopStatusBarKeepsBottomPaddingBelowPlaybackTime(t *testing.T) {
+func TestTopStatusBarKeepsBottomPaddingBelowPlaybackControls(t *testing.T) {
 	tests := []struct {
 		name   string
 		width  int
@@ -89,14 +89,14 @@ func TestTopStatusBarKeepsBottomPaddingBelowPlaybackTime(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if row := renderTopStatusPlaybackTimeRow(t, tt.width, tt.height); row != tt.height-1-PlaybarBottomPadding {
-				t.Fatalf("playback time row = %d, want %d above bottom padding", row, tt.height-1-PlaybarBottomPadding)
+			if row := renderTopStatusPlaybackControlsRow(t, tt.width, tt.height); row != tt.height-1-PlaybarBottomPadding {
+				t.Fatalf("playback controls row = %d, want %d above bottom padding", row, tt.height-1-PlaybarBottomPadding)
 			}
 		})
 	}
 }
 
-func renderTopStatusPlaybackTimeRow(t *testing.T, width, height int) int {
+func renderTopStatusPlaybackControlsRow(t *testing.T, width, height int) int {
 	t.Helper()
 
 	previousConfig := configs.AppConfig
@@ -131,7 +131,7 @@ func renderTopStatusPlaybackTimeRow(t *testing.T, width, height int) int {
 	_ = app.Run()
 	_, _ = app.Update(tea.WindowSizeMsg{Width: width, Height: height})
 	view := app.Main().View(app)
-	return visibleRowContaining(t, view, "00:00/01:00", height)
+	return visibleRowContaining(t, view, playIconBottom, height)
 }
 
 func visibleRowContaining(t *testing.T, view, marker string, height int) int {

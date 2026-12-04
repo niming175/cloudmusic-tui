@@ -25,7 +25,7 @@ import (
 
 func TestSongInfoShowsVIPAndCommentCount(t *testing.T) {
 	app, netease := newFormPageTestApp(t)
-	_, _ = app.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
 	total := int64(42)
 	netease.nowPlayingPage = &NowPlayingPage{
 		commentPanel: &commentPanel{loadedSongID: 1, total: &total},
@@ -64,7 +64,7 @@ func TestSongInfoShowsVIPAndCommentCount(t *testing.T) {
 
 	song.VIP = true
 	renderer.state = songInfoTestState{song: song}
-	_, _ = app.Update(tea.WindowSizeMsg{Width: 48, Height: 24})
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 63, Height: 24})
 	view, _ = renderer.View(app, app.MustMain())
 	if !strings.Contains(ansi.Strip(view), "♥ 1234 💬 42") {
 		t.Fatalf("compact playbar is missing controls: %q", view)
@@ -235,8 +235,8 @@ func TestProgressPaintsDarkerBackground(t *testing.T) {
 
 	infoRenderer := NewSongInfoRenderer(netease, progressTestState{song: song, passed: time.Minute})
 	infoView, _ := infoRenderer.View(app, app.MustMain())
-	if !strings.Contains(ansi.Strip(infoView), "01:00/04:30") {
-		t.Fatalf("footer content view missing expected time text: %q", ansi.Strip(infoView))
+	if strings.Contains(ansi.Strip(infoView), "01:00/04:30") {
+		t.Fatalf("footer still displays playback time: %q", ansi.Strip(infoView))
 	}
 }
 
@@ -447,20 +447,47 @@ func TestFooterThreeColumnPartitionAndControls(t *testing.T) {
 		t.Fatalf("bottom padding row must use upper half blocks: %q", infoRows[SongInfoContentLines])
 	}
 
-	const leftEnd = 2 + 86/2
-	const centerEnd = leftEnd + 86/3
+	// The 17-column button group is centered, with gaps of two and three columns.
+	const controlsStart = (90 - 17) / 2
+	const controlsEnd = controlsStart + 17
+	for _, control := range []struct {
+		top, bottom string
+		element     PlaybarElement
+		column      int
+	}{
+		{prevIconTop, prevIconBottom, PlaybarElementPrev, controlsStart},
+		{pauseIconTop, pauseIconBottom, PlaybarElementState, controlsStart + 6},
+		{nextIconTop, nextIconBottom, PlaybarElementNext, controlsStart + 13},
+	} {
+		top := strings.Index(infoRows[0], control.top)
+		bottom := strings.Index(infoRows[1], control.bottom)
+		if top < 0 || bottom < 0 {
+			t.Fatalf("missing point pattern for playbar control %v", control.element)
+		}
+		col := runewidth.StringWidth(infoRows[0][:top])
+		if col != control.column || col != runewidth.StringWidth(infoRows[1][:bottom]) ||
+			netease.songInfoRenderer.HitTest(0, col) != control.element ||
+			netease.songInfoRenderer.HitTest(1, col) != control.element {
+			t.Fatalf("misaligned rows or hitboxes for playbar control %v", control.element)
+		}
+	}
+
+	modeStart, modeEnd, ok := netease.songInfoRenderer.ModeBounds()
+	if !ok || modeEnd > controlsStart {
+		t.Fatalf("playback mode must appear to the left of the centered buttons: [%d,%d)", modeStart, modeEnd)
+	}
 	for _, box := range netease.songInfoRenderer.hitBoxes {
 		switch box.element {
 		case PlaybarElementHeart, PlaybarElementSongName, PlaybarElementArtist:
-			if box.startCol < 2 || box.endCol > leftEnd {
+			if box.startCol < 2 || box.endCol > modeStart {
 				t.Fatalf("left element outside its content column: %+v", box)
 			}
-		case PlaybarElementMode, PlaybarElementPrev, PlaybarElementState, PlaybarElementNext:
-			if box.startCol < leftEnd || box.endCol > centerEnd {
+		case PlaybarElementPrev, PlaybarElementState, PlaybarElementNext:
+			if box.startCol < controlsStart || box.endCol > controlsEnd {
 				t.Fatalf("center element outside its content column: %+v", box)
 			}
 		case PlaybarElementQuality, PlaybarElementMute:
-			if box.startCol < centerEnd || box.endCol > 88 {
+			if box.startCol < controlsEnd || box.endCol > 88 {
 				t.Fatalf("right element outside its content column: %+v", box)
 			}
 		}
@@ -519,7 +546,7 @@ func TestFooterThreeColumnPartitionAndControls(t *testing.T) {
 	if !ok {
 		t.Fatal("missing PlaybarElementState hitbox")
 	}
-	if handled, _, _ := eh.MouseMsgHandle(tea.MouseClickMsg{Button: tea.MouseLeft, X: sBox.startCol, Y: contentRow0}, app); !handled {
+	if handled, _, _ := eh.MouseMsgHandle(tea.MouseClickMsg{Button: tea.MouseLeft, X: sBox.startCol, Y: contentRow0 + 1}, app); !handled {
 		t.Fatal("state toggle click was not handled")
 	}
 	if netease.player.State() != types.Paused {

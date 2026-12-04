@@ -14,6 +14,7 @@ const (
 	PlaybarElementQuality
 	PlaybarElementMute
 	PlaybarElementProgressBar
+	PlaybarElementCover
 )
 
 // Layout constants for the terminal UI, shared across renderers.
@@ -156,11 +157,6 @@ const (
 	// spectrum (for song info, progress bar, etc).
 	// 频谱上方预留的行数（用于歌曲信息、进度条等）。
 	SpectrumReservedLines = 1
-
-	// ProgressLongDurationThreshold is the threshold (in minutes) above
-	// which the time display uses 3-digit minute format (e.g. "123:45").
-	// 时长阈值（分钟）：超过此值时间显示使用三位数分钟格式（如 "123:45"）。
-	ProgressLongDurationThreshold = 100
 
 	// ---- Song info constants / 歌曲信息常量 ----
 

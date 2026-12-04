@@ -55,6 +55,7 @@ type SearchPage struct {
 	submitButton string
 	tips         string
 	searchType   SearchType
+	fromShortcut bool
 	result       any
 
 	// 鼠标点击区域坐标（用于 hover 和点击检测）
@@ -258,7 +259,12 @@ func (s *SearchPage) enterHandler() (model.Page, tea.Cmd) {
 		case StRadio:
 			s.result = _struct.GetDjRadiosOfSearchResult(response)
 		}
-		s.netease.MustMain().EnterMenu(nil, nil)
+		main := s.netease.MustMain()
+		if s.fromShortcut {
+			main.EnterMenu(NewSearchResultMenu(newBaseMenu(s.netease), s.searchType), &model.MenuItem{Title: model.T(MsgMenuSearchResult)})
+		} else {
+			main.EnterMenu(nil, nil)
+		}
 	}
 
 	s.Reset()
@@ -338,6 +344,7 @@ func (s *SearchPage) Msg() tea.Msg {
 }
 
 func (s *SearchPage) Reset() {
+	s.fromShortcut = false
 	s.tips = ""
 	s.wordsInput.SetValue("")
 	s.wordsInput.Reset()

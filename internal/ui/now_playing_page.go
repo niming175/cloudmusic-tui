@@ -261,7 +261,7 @@ func (p *NowPlayingPage) View(a *model.App) string {
 
 	var songInfoView, progressView string
 	if p.netease.songInfoRenderer != nil {
-		songInfoView, _ = p.netease.songInfoRenderer.View(a, main)
+		songInfoView, _ = p.netease.songInfoRenderer.view(false)
 	}
 	if p.netease.progressRenderer != nil {
 		progressView, _ = p.netease.progressRenderer.View(a, main)

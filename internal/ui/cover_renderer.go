@@ -2291,27 +2291,39 @@ func (r *CoverRenderer) avatarCache() *kitty.ImageCache {
 // PrepareGridAvatar prepares a small grid-resident avatar (Kitty placeholders
 // or Halfblocks) for comment panels, asynchronously downloading the image if needed.
 func (r *CoverRenderer) PrepareGridAvatar(a *model.App, avatarURL string, cols, rows int) ([]string, bool) {
-	if r == nil || avatarURL == "" || cols <= 0 || rows <= 0 {
+	bg, bgKey := appBackgroundColorAndKey(a)
+	return r.prepareSmallGridImage(app.AddResizeParamForPicUrl(avatarURL, 128), cols, rows, bg, bgKey, false)
+}
+
+func (r *CoverRenderer) preparePlaybarCover(song structs.Song, cols int, bg color.Color) ([]string, bool) {
+	red, green, blue, alpha := bg.RGBA()
+	bgKey := fmt.Sprintf("playbar-circle:%d:%d:%d:%d", red, green, blue, alpha)
+	return r.prepareSmallGridImage(r.resolveCoverURL(song), cols, SongInfoContentLines, bg, bgKey, true)
+}
+
+func (r *CoverRenderer) prepareSmallGridImage(sizedURL string, cols, rows int, bg color.Color, bgKey string, circular bool) ([]string, bool) {
+	if r == nil || sizedURL == "" || cols <= 0 || rows <= 0 {
 		return nil, false
 	}
 
 	avatarCache := r.avatarCache()
-	sizedURL := app.AddResizeParamForPicUrl(avatarURL, 128)
 	proto := r.protocol()
 	if !proto.IsGridProtocol() {
 		proto = kitty.ProtocolHalfblocks
 	}
-	appBg, bgKey := appBackgroundColorAndKey(a)
 	cacheKey := fmt.Sprintf("%s|%d|%d|%s|%s", sizedURL, cols, rows, proto, bgKey)
 
 	paneVisible := r.checkTmuxPaneVisible(false)
 
 	r.avatarGridMu.Lock()
-	if paneVisible {
-		if entry, ok := r.avatarGridCache[cacheKey]; ok && len(entry.rows) == rows {
-			out := entry.rows
+	if entry, ok := r.avatarGridCache[cacheKey]; ok {
+		if circular && len(entry.rows) == 0 {
 			r.avatarGridMu.Unlock()
-			return out, true
+			return nil, false
+		}
+		if paneVisible && len(entry.rows) == rows {
+			r.avatarGridMu.Unlock()
+			return entry.rows, true
 		}
 	}
 	fetching := r.avatarFetching[cacheKey]
@@ -2320,6 +2332,9 @@ func (r *CoverRenderer) PrepareGridAvatar(a *model.App, avatarURL string, cols, 
 	if img, ok := avatarCache.PeekImage(sizedURL, cols, rows); ok {
 		if proto == kitty.ProtocolKitty && !r.checkTmuxPaneVisible(false) {
 			return nil, false
+		}
+		if circular {
+			img = kitty.CropCoverCircle(img)
 		}
 		var newRows []string
 		var newID uint32
@@ -2331,8 +2346,14 @@ func (r *CoverRenderer) PrepareGridAvatar(a *model.App, avatarURL string, cols, 
 			}
 			r.writeStdout(seq)
 			newRows = kitty.RenderKittyPlaceholders(newID, cols, rows)
+			if circular {
+				background := lipgloss.NewStyle().Background(bg)
+				for i, row := range newRows {
+					newRows[i] = background.Render(row)
+				}
+			}
 		} else {
-			newRows = kitty.RenderHalfblocks(img, cols, rows, appBg)
+			newRows = kitty.RenderHalfblocks(img, cols, rows, bg)
 		}
 
 		r.avatarGridMu.Lock()
@@ -2363,6 +2384,12 @@ func (r *CoverRenderer) PrepareGridAvatar(a *model.App, avatarURL string, cols, 
 				defer cancel()
 				_, err := avatarCache.GetImage(ctx, url, c, rw)
 				r.avatarGridMu.Lock()
+				if err != nil && circular && r.avatarFetching[key] {
+					if r.avatarGridCache == nil {
+						r.avatarGridCache = make(map[string]avatarGridEntry)
+					}
+					r.avatarGridCache[key] = avatarGridEntry{}
+				}
 				delete(r.avatarFetching, key)
 				r.avatarGridMu.Unlock()
 				if err == nil {
