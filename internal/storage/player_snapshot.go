@@ -25,6 +25,15 @@ func (p PlayerSnapshot) GetKey() string {
 	return "playlist_snapshot"
 }
 
+type PlaybackPosition struct {
+	SongID int64         `json:"song_id"`
+	Offset time.Duration `json:"offset"`
+}
+
+func (PlaybackPosition) GetDbName() string    { return types.AppDBName }
+func (PlaybackPosition) GetTableName() string { return "default_bucket" }
+func (PlaybackPosition) GetKey() string       { return "playback_position" }
+
 // PlayingSource persists the display name of the current playback source
 // (e.g. playlist or menu title) independently of playlistManager snapshots.
 type PlayingSource struct {

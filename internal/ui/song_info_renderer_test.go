@@ -18,6 +18,7 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/player"
 	"github.com/go-musicfox/go-musicfox/internal/playlist"
+	"github.com/go-musicfox/go-musicfox/internal/storage"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
 	"github.com/go-musicfox/go-musicfox/internal/track"
 	"github.com/go-musicfox/go-musicfox/internal/types"
@@ -381,6 +382,27 @@ func (f *footerFakeBackend) CurMusic() player.URLMusic { return f.curMusic }
 func (f *footerFakeBackend) Seek(d time.Duration)      { f.seeked = d }
 func (f *footerFakeBackend) Volume() int               { return f.volume }
 func (f *footerFakeBackend) SetVolume(v int)           { f.volume = v }
+
+func TestRestorePlaybackPosition(t *testing.T) {
+	backend := &footerFakeBackend{}
+	backend.curMusic.Song = structs.Song{Id: 1, Duration: time.Minute}
+	p := &Player{Player: backend}
+	pos := &storage.PlaybackPosition{SongID: 1, Offset: 30 * time.Second}
+	p.resumePosition.Store(pos)
+	if !p.restorePosition() || backend.seeked != pos.Offset || p.restorePosition() {
+		t.Fatal("expected one seek to the saved position")
+	}
+	p.resumePosition.Store(pos)
+	p.Seek(time.Second)
+	if p.restorePosition() || backend.seeked != time.Second {
+		t.Fatal("manual seek must take precedence")
+	}
+	backend.curMusic.Id = 2
+	p.resumePosition.Store(pos)
+	if p.restorePosition() {
+		t.Fatal("unexpected seek on another song")
+	}
+}
 
 func TestFooterThreeColumnPartitionAndControls(t *testing.T) {
 	prevCfg := configs.AppConfig

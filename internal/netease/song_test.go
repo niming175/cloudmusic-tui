@@ -2,12 +2,34 @@ package netease
 
 import (
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/go-musicfox/netease-music/util"
+
 	_struct "github.com/go-musicfox/go-musicfox/utils/struct"
 )
+
+func TestFetchIntelligentSongsRequestsBatch(t *testing.T) {
+	originalRequest := requestIntelligentSongs
+	t.Cleanup(func() { requestIntelligentSongs = originalRequest })
+	requestIntelligentSongs = func(method, url string, data map[string]string, options *util.Options) (float64, []byte, []*http.Cookie) {
+		if method != http.MethodPost || url != "http://music.163.com/weapi/playmode/intelligence/list" || options.Crypto != "weapi" {
+			t.Fatalf("unexpected request: %s %s (%s)", method, url, options.Crypto)
+		}
+		if data["count"] != "20" || data["songId"] != "101" || data["startMusicId"] != "101" || data["playlistId"] != "42" || data["type"] != "fromPlayOne" {
+			t.Fatalf("unexpected request parameters: %v", data)
+		}
+		return 200, []byte(`{"data":[{"songInfo":{"id":102}},{"songInfo":{"id":103}}]}`), nil
+	}
+
+	code, songs := FetchIntelligentSongs(101, 42)
+	if code != 200 || len(songs) != 2 || songs[0].Id != 102 || songs[1].Id != 103 {
+		t.Fatalf("unexpected response: code=%v songs=%+v", code, songs)
+	}
+}
 
 func stubPlaylistRequests(
 	t *testing.T,

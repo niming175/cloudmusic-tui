@@ -16,6 +16,7 @@ const (
 	playlistDetailEAPIPath = "/api/v6/playlist/detail"
 	playlistDetailEAPIURL  = "https://music.163.com/eapi/v6/playlist/detail"
 	songDetailBatchSize    = 500
+	intelligenceBatchSize  = 20
 )
 
 var (
@@ -32,6 +33,8 @@ var (
 		code, response, _ := util.CreateRequest("POST", playlistDetailEAPIURL, data, options)
 		return code, response
 	}
+
+	requestIntelligentSongs = util.CreateRequest
 
 	requestSongDetail = func(ids string) (float64, []byte) {
 		songDetail := service.SongDetailService{Ids: ids}
@@ -99,6 +102,22 @@ func FetchDailySongs() (playlist []structs.Song, err error) {
 	}
 	playlist = _struct.GetDailySongs(response)
 	return
+}
+
+func FetchIntelligentSongs(songID, playlistID int64) (float64, []structs.Song) {
+	songIDStr := strconv.FormatInt(songID, 10)
+	data := map[string]string{
+		"songId":       songIDStr,
+		"type":         "fromPlayOne",
+		"playlistId":   strconv.FormatInt(playlistID, 10),
+		"startMusicId": songIDStr,
+		"count":        strconv.Itoa(intelligenceBatchSize),
+	}
+	code, response, _ := requestIntelligentSongs("POST", "http://music.163.com/weapi/playmode/intelligence/list", data, &util.Options{Crypto: "weapi"})
+	if _struct.CheckCode(code) != _struct.Success {
+		return code, nil
+	}
+	return code, _struct.GetIntelligenceSongs(response)
 }
 
 func FetchSongsOfPlaylist(playlistId int64, getAll bool) (codeType _struct.ResCode, songs []structs.Song) {

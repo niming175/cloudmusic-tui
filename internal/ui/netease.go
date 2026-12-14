@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -46,6 +48,10 @@ var appCookieJar *cookiejar.Jar
 type Netease struct {
 	user   *structs.User
 	lastfm *lastfm.Client
+
+	loginRefreshMu      sync.Mutex
+	loginRefreshEnabled bool
+	stopLoginRefresh    context.CancelFunc
 
 	*model.App
 	login          *LoginPage
@@ -220,6 +226,7 @@ func (n *Netease) EffectiveWindowHeight() int {
 
 // ToLoginPage 需要登录的处理
 func (n *Netease) ToLoginPage(callback func() model.Page) (model.Page, tea.Cmd) {
+	n.setLoginRefreshEnabled(false)
 	n.login.AfterLogin = callback
 	n.coverRenderer.ClearDisplayed()
 	return n.login, tickLogin(time.Nanosecond)
@@ -276,6 +283,8 @@ func (n *Netease) InitHook(_ *model.App) {
 
 	appCookieJar = jar
 	util.SetGlobalCookieJar(appCookieJar)
+	refreshContext, cancel := context.WithCancel(context.Background())
+	n.stopLoginRefresh = cancel
 
 	// 获取用户信息
 	errorx.Go(func() {
@@ -322,14 +331,19 @@ func (n *Netease) InitHook(_ *model.App) {
 			}
 		}
 
+		refreshDelay := loginRefreshInterval
 		if n.user != nil {
 			newJar, err := apputils.RefreshCookieJar()
-			if err != nil {
-				slog.Error("Token 刷新失败，Cookie已彻底失效，降级为游客模式", slogx.Error(err))
+			switch {
+			case errors.Is(err, apputils.ErrLoginSessionExpired):
+				slog.Info("网易云会话已失效，降级为游客模式", slogx.Error(err))
 				n.user = nil
 				_ = table.DeleteByKVModel(storage.User{})
 				_ = os.Remove(cookiePath)
-			} else {
+			case err != nil:
+				slog.Warn("启动时续期失败，保留会话并稍后重试", slogx.Error(err))
+				refreshDelay = loginRefreshRetry
+			default:
 				appCookieJar = newJar
 				neteaseutil.SetGlobalCookieJar(appCookieJar)
 				slog.Info("Token 刷新成功~")
@@ -348,6 +362,7 @@ func (n *Netease) InitHook(_ *model.App) {
 
 		cloudUserID := int64(0)
 		if n.user != nil {
+			n.setLoginRefreshEnabled(true)
 			cloudUserID = n.user.UserId
 		}
 		n.trackManager.SetCloudUserID(cloudUserID)
@@ -380,6 +395,12 @@ func (n *Netease) InitHook(_ *model.App) {
 			slog.Warn("Failed to load playlist state", slogx.Error(err))
 		}
 		n.player.LoadPlayingSource()
+		var position storage.PlaybackPosition
+		if data, err := table.GetByKVModel(position); err == nil && len(data) > 0 {
+			if json.Unmarshal(data, &position) == nil && position.SongID == n.player.CurSong().Id && position.Offset > 0 {
+				n.player.resumePosition.Store(&position)
+			}
+		}
 		n.Rerender(false)
 
 		// 获取扩展信息
@@ -510,10 +531,15 @@ func (n *Netease) InitHook(_ *model.App) {
 				})
 			}
 		}
+		n.runLoginRefresh(refreshContext, refreshDelay)
 	})
 }
 
 func (n *Netease) CloseHook(_ *model.App) {
+	if n.stopLoginRefresh != nil {
+		n.stopLoginRefresh()
+		n.setLoginRefreshEnabled(false)
+	}
 	_ = n.player.Close()
 	n.lastfm.Close()
 
@@ -737,6 +763,8 @@ func (n *Netease) LoginCallback() error {
 	} else {
 		slog.Info("登录成功，会话Cookie成功保存")
 	}
+
+	n.setLoginRefreshEnabled(true)
 
 	// 更新like list
 	go likelist.RefreshLikeList(user.UserId)

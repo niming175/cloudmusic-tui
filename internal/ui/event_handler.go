@@ -109,6 +109,7 @@ func (h *EventHandler) handle(op keybindings.OperateType) (bool, model.Page, tea
 		return true, newPage, app.Tick(time.Nanosecond)
 	case keybindings.OpLogout:
 		showConfirmPopup(app, "退出登录", "确定要退出登录吗？将清除登录状态并清除 Cookie。", func() {
+			h.netease.setLoginRefreshEnabled(false)
 			logout()
 			// app.Quit() 向 bubbletea 消息通道阻塞发送（无缓冲），而本回调运行在
 			// 事件循环内，直接调用会自锁死（q 键退出走的是返回 tea.Quit 命令路径）。

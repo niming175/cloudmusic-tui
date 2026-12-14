@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/lyric"
+	neteaseapi "github.com/go-musicfox/go-musicfox/internal/netease"
 	"github.com/go-musicfox/go-musicfox/internal/player"
 	"github.com/go-musicfox/go-musicfox/internal/playlist"
 	control "github.com/go-musicfox/go-musicfox/internal/remote_control"
@@ -83,6 +84,7 @@ type Player struct {
 	playingMenu       Menu
 	playingSource     string // 播放来源名称（歌单/菜单标题）
 	playingPlaylistID int64
+	resumePosition    atomic.Pointer[storage.PlaybackPosition]
 	intelGen          atomic.Uint64
 	fetchIntelSongsFn func(songID, playlistID int64) ([]structs.Song, error)
 	resolveLikedPIDFn func() int64
@@ -179,6 +181,9 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 			case transition := <-gaplessTransitions:
 				p.commitGaplessTransition(transition)
 			case duration := <-p.TimeChan():
+				if p.resumePosition.Load() != nil && p.PassedTime() > 0 && p.restorePosition() {
+					continue
+				}
 				if pos := p.PassedTime(); p.mprisPosThrottle.shouldEmit(pos, time.Now()) {
 					p.stateHandler.SetPosition(pos)
 				}
@@ -307,6 +312,9 @@ func (p *Player) LocatePlayingSong() {
 
 // PlaySong 播放歌曲
 func (p *Player) PlaySong(song structs.Song, direction PlayDirection) {
+	if pos := p.resumePosition.Load(); pos != nil && pos.SongID != song.Id {
+		p.resumePosition.Store(nil)
+	}
 	p.cancelGaplessPreload()
 	p.reporter.ReportEnd(p.PlayedTime())
 
@@ -466,7 +474,18 @@ func (p *Player) PreviousSong(manual bool) {
 	}
 }
 
+func (p *Player) restorePosition() bool {
+	pos := p.resumePosition.Swap(nil)
+	music := p.CurMusic()
+	if pos == nil || pos.SongID != music.Id || pos.Offset <= 0 || (music.Duration > 0 && pos.Offset >= music.Duration) {
+		return false
+	}
+	p.Seek(pos.Offset)
+	return true
+}
+
 func (p *Player) Seek(duration time.Duration) {
+	p.resumePosition.Store(nil)
 	p.Player.Seek(duration)
 	if p.stateHandler != nil {
 		p.stateHandler.SetPlayingInfo(p.PlayingInfo())
@@ -646,16 +665,11 @@ func (p *Player) fetchIntelligentSongs(seedSongID, playlistID int64) ([]structs.
 	if p.fetchIntelSongsFn != nil {
 		return p.fetchIntelSongsFn(seedSongID, playlistID)
 	}
-	intelligenceService := service.PlaymodeIntelligenceListService{
-		SongId:       strconv.FormatInt(seedSongID, 10),
-		PlaylistId:   strconv.FormatInt(playlistID, 10),
-		StartMusicId: strconv.FormatInt(seedSongID, 10),
-	}
-	code, response := intelligenceService.PlaymodeIntelligenceList()
+	code, songs := neteaseapi.FetchIntelligentSongs(seedSongID, playlistID)
 	if _struct.CheckCode(code) != _struct.Success {
 		return nil, fmt.Errorf("intelligence api code %.0f", code)
 	}
-	return _struct.GetIntelligenceSongs(response), nil
+	return songs, nil
 }
 
 func (p *Player) appendIntelligentRecommendations() bool {
@@ -768,6 +782,22 @@ func (p *Player) setShuffle(shuffleType any) {
 
 // Close 关闭
 func (p *Player) Close() error {
+	if storage.DBManager != nil && p.resumePosition.Load() == nil {
+		music := p.CurMusic()
+		if music.Id > 0 && music.Id == p.CurSong().Id {
+			position := storage.PlaybackPosition{SongID: music.Id}
+			if p.State() == types.Playing || p.State() == types.Paused {
+				position.Offset = p.PassedTime()
+			}
+			if err := storage.NewTable().SetByKVModel(position, position); err != nil {
+				slog.Warn("保存播放进度失败", "err", err)
+			}
+			if err := p.playlistManager.SaveState(); err != nil {
+				slog.Warn("保存播放队列失败", "err", err)
+			}
+		}
+	}
+
 	// 退出前上报
 	p.reporter.ReportEnd(p.PlayedTime())
 
@@ -811,12 +841,8 @@ func (p *Player) Intelligence(appendMode bool) model.Page {
 	}
 
 	// 获取智能推荐歌曲
-	intelligenceService := service.PlaymodeIntelligenceListService{
-		SongId:       strconv.FormatInt(playlist.songs[selectedIndex].Id, 10),
-		PlaylistId:   strconv.FormatInt(playlist.playlistId, 10),
-		StartMusicId: strconv.FormatInt(playlist.songs[selectedIndex].Id, 10),
-	}
-	code, response := intelligenceService.PlaymodeIntelligenceList()
+	seedSong := playlist.songs[selectedIndex]
+	code, songs := neteaseapi.FetchIntelligentSongs(seedSong.Id, playlist.playlistId)
 	codeType := _struct.CheckCode(code)
 	if codeType == _struct.NeedLogin {
 		page, _ := p.netease.ToLoginPage(func() model.Page {
@@ -827,11 +853,15 @@ func (p *Player) Intelligence(appendMode bool) model.Page {
 	} else if codeType != _struct.Success {
 		return nil
 	}
-	songs := _struct.GetIntelligenceSongs(response)
 
 	var song structs.Song
 	if appendMode {
-		_ = p.playlistManager.Initialize(p.CurSongIndex(), append(p.Playlist(), songs...))
+		existing := p.Playlist()
+		extra := filterUniqueSongs(songs, existing)
+		if len(extra) == 0 {
+			return nil
+		}
+		_ = p.playlistManager.Initialize(p.CurSongIndex(), append(existing, extra...))
 		p.playlistUpdateAt = time.Now()
 		var err error
 		song, err = p.playlistManager.NextSong(true)
@@ -842,7 +872,8 @@ func (p *Player) Intelligence(appendMode bool) model.Page {
 		p.SetMode(types.PmIntelligent)
 		p.playingMenuKey = "Intelligent"
 		p.SetPlayingSource("心动模式")
-		_ = p.playlistManager.Initialize(0, append([]structs.Song{playlist.songs[selectedIndex]}, songs...))
+		seed := []structs.Song{seedSong}
+		_ = p.playlistManager.Initialize(0, append(seed, filterUniqueSongs(songs, seed)...))
 		p.playlistUpdateAt = time.Now()
 		song = p.Playlist()[0]
 	}

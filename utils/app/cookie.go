@@ -14,6 +14,8 @@ import (
 
 var ParseCookieError = errors.New("解析cookie失败")
 
+var ErrLoginSessionExpired = errors.New("网易云会话已失效")
+
 const ExpiresDuration = 365 * 24 * time.Hour
 
 // ParseCookieFromStr 从字符串解析 Cookie 并存入 CookieJar
@@ -42,13 +44,15 @@ func ParseCookieFromStr(cookieStr string, jar http.CookieJar) error {
 	return nil
 }
 
-// RefreshCookieJar 刷新 CookieJar 并返回新的实例
+// RefreshCookieJar refreshes the login and returns the active CookieJar.
 func RefreshCookieJar() (jar *cookiejar.Jar, err error) {
 	refreshLoginService := service.LoginRefreshService{}
 	code, _, err := refreshLoginService.LoginRefresh()
 
 	if err != nil {
 		return jar, fmt.Errorf("Token 刷新网络请求失败: %w", err)
+	} else if code == 301 {
+		return jar, ErrLoginSessionExpired
 	} else if code == 200 {
 		globalJar := neteaseutil.GetGlobalCookieJar()
 		if jar, ok := globalJar.(*cookiejar.Jar); ok {
