@@ -113,7 +113,7 @@ func FetchIntelligentSongs(songID, playlistID int64) (float64, []structs.Song) {
 		"startMusicId": songIDStr,
 		"count":        strconv.Itoa(intelligenceBatchSize),
 	}
-	code, response, _ := requestIntelligentSongs("POST", "http://music.163.com/weapi/playmode/intelligence/list", data, &util.Options{Crypto: "weapi"})
+	code, response, _ := requestIntelligentSongs("POST", "https://music.163.com/weapi/playmode/intelligence/list", data, &util.Options{Crypto: "weapi"})
 	if _struct.CheckCode(code) != _struct.Success {
 		return code, nil
 	}

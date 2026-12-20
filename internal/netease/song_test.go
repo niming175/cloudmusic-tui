@@ -16,7 +16,7 @@ func TestFetchIntelligentSongsRequestsBatch(t *testing.T) {
 	originalRequest := requestIntelligentSongs
 	t.Cleanup(func() { requestIntelligentSongs = originalRequest })
 	requestIntelligentSongs = func(method, url string, data map[string]string, options *util.Options) (float64, []byte, []*http.Cookie) {
-		if method != http.MethodPost || url != "http://music.163.com/weapi/playmode/intelligence/list" || options.Crypto != "weapi" {
+		if method != http.MethodPost || url != "https://music.163.com/weapi/playmode/intelligence/list" || options.Crypto != "weapi" {
 			t.Fatalf("unexpected request: %s %s (%s)", method, url, options.Crypto)
 		}
 		if data["count"] != "20" || data["songId"] != "101" || data["startMusicId"] != "101" || data["playlistId"] != "42" || data["type"] != "fromPlayOne" {

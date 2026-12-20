@@ -333,15 +333,16 @@ func (n *Netease) InitHook(_ *model.App) {
 
 		refreshDelay := loginRefreshInterval
 		if n.user != nil {
-			newJar, err := apputils.RefreshCookieJar()
+			newJar, err := n.refreshSavedLogin()
 			switch {
 			case errors.Is(err, apputils.ErrLoginSessionExpired):
-				slog.Info("网易云会话已失效，降级为游客模式", slogx.Error(err))
+				slog.Info("网易云会话已失效，降级为游客模式")
 				n.user = nil
-				_ = table.DeleteByKVModel(storage.User{})
-				_ = os.Remove(cookiePath)
+			case errors.Is(err, errSessionStillValid):
+				slog.Info("账号在线，稍后重试续期")
+				refreshDelay = loginRefreshRetry
 			case err != nil:
-				slog.Warn("启动时续期失败，保留会话并稍后重试", slogx.Error(err))
+				slog.Warn("启动时续期失败，稍后重试", slogx.Error(err))
 				refreshDelay = loginRefreshRetry
 			default:
 				appCookieJar = newJar
